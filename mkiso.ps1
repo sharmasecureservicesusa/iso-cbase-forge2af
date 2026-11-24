@@ -1,0 +1,628 @@
+#Requires -Version 5.1
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Slipstream virtio-win drivers into a Windows install image (install.esd /
+    install.wim and boot.wim) and build a bootable UEFI+BIOS ISO with
+    oscdimg from the Windows ADK.
+
+.DESCRIPTION
+    Intended as the second half of the UUP Dump workflow that starts with
+    dluup.ps1. Expected input is a fully staged Windows Setup directory
+    (everything the final ISO will contain, including bootloader files),
+    produced by UUP Dump's converter scripts from the files dluup.ps1
+    downloaded. An existing Windows ISO can also be passed and will be
+    mounted and copied to a work directory first.
+
+    Steps performed:
+
+      1. Locate DISM (built in) and oscdimg (ADK Deployment Tools).
+      2. Stage source media into a writable work directory.
+      3. Resolve virtio-win drivers:
+           - If a local path (ISO or directory) is given, use it directly.
+           - Otherwise ('auto', the default), download the stable virtio-win
+             ISO from fedorapeople.org and mount it.
+      4. Build a per-OS driver staging folder containing only the virtio
+         driver subfolders matching the target Windows build.
+      5. Slipstream drivers into boot.wim (every index - at minimum WinPE
+         setup needs viostor/vioscsi/NetKVM to see virtio disks and NICs
+         during install).
+      6. Slipstream drivers into install.esd / install.wim for the selected
+         edition indexes. ESD images are converted to WIM first because
+         mounting/modifying ESD is impractically slow; the resulting
+         install.wim replaces install.esd in the staged tree.
+      7. Call oscdimg to produce a dual-boot (UEFI + BIOS) ISO.
+
+.PARAMETER SourcePath
+    Either a directory containing an extracted Windows Setup tree (with
+    sources\install.esd or sources\install.wim and sources\boot.wim), or
+    the path to an existing Windows ISO file.
+
+.PARAMETER OutputIso
+    Path to the ISO file to create. Optional when -ListEditions is used (in
+    which case only the install image indexes are printed and the script exits).
+
+.PARAMETER VirtioSource
+    'auto' (default) downloads the stable virtio-win ISO from fedorapeople.org
+    and mounts it; or a path to an existing virtio-win.iso; or a path to a
+    directory containing the extracted virtio-win drivers (NetKVM\, viostor\, ...).
+
+.PARAMETER NoAdkInstall
+    By default, if oscdimg.exe (part of the ADK Deployment Tools) is missing,
+    the script downloads and silently installs the Windows ADK automatically.
+    Pass -NoAdkInstall to disable that and instead fail with an error.
+
+.PARAMETER ListEditions
+    List the editions (image indexes) contained in the source install image
+    using DISM /Get-ImageInfo and exit. No drivers are injected and no ISO is
+    built. Useful for choosing -EditionIndex values.
+
+.PARAMETER VirtioFlavor
+    virtio-win subdirectory that matches the target OS version, e.g. '2k25',
+    '2k22', 'w11'. Default 'auto' picks based on the Windows build number of
+    the first install.wim/esd index, with a small fallback list.
+
+.PARAMETER EditionIndex
+    One or more image indexes (from DISM /Get-ImageInfo) to include in the
+    final install.wim. Omit to include every index.
+
+.PARAMETER AdkPath
+    Override the ADK root. Defaults to the standard location under
+    'C:\Program Files (x86)\Windows Kits\10'.
+
+.PARAMETER WorkDir
+    Scratch directory. Defaults to a temp folder under $env:TEMP.
+
+.PARAMETER KeepWork
+    Do not delete the work directory after a successful run (useful for
+    debugging).
+
+.PARAMETER Label
+    Volume label for the ISO. Defaults to 'WIN_SERVER_VIRTIO'. Max 32 chars.
+
+.EXAMPLE
+    .\mkiso.ps1 -SourcePath D:\ServerISO -OutputIso D:\WinServer-virtio.iso `
+                -VirtioSource D:\virtio-win.iso
+
+    Slipstream drivers from a pre-downloaded virtio-win ISO into the Windows
+    Setup tree at D:\ServerISO and produce a bootable WinServer-virtio.iso.
+
+.EXAMPLE
+    .\mkiso.ps1 -SourcePath D:\ServerISO -OutputIso D:\out.iso `
+                -EditionIndex 2
+
+    Keep only edition index 2 (e.g. Datacenter Desktop Experience) and
+    auto-fetch the stable virtio-win drivers.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [string]$SourcePath,
+
+    [string]$OutputIso,
+
+    [string]$VirtioSource = 'auto',
+
+    [string]$VirtioFlavor = 'auto',
+
+    [int[]]$EditionIndex,
+
+    [string]$AdkPath,
+
+    [switch]$NoAdkInstall,
+
+    [switch]$ListEditions,
+
+    [string]$WorkDir,
+
+    [switch]$KeepWork,
+
+    [ValidateLength(1, 32)]
+    [string]$Label = 'WIN_SERVER_VIRTIO'
+)
+
+$ErrorActionPreference = 'Stop'
+
+# OutputIso is required unless we are only listing editions.
+if (-not $ListEditions -and -not $OutputIso) {
+    throw "OutputIso is required unless -ListEditions is specified."
+}
+
+# TLS 1.2 for fedorapeople.org on PS 5.1.
+try {
+    [System.Net.ServicePointManager]::SecurityProtocol =
+        [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+} catch { }
+
+#------------------------------------------------------------------------------
+# Tool discovery
+#------------------------------------------------------------------------------
+function Resolve-Tool {
+    param([string]$Name, [string[]]$Candidates)
+
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+    foreach ($c in $Candidates) {
+        if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+    }
+    # Return $null instead of throwing so callers can decide how to recover.
+    return $null
+}
+
+# Download and silently install the Windows ADK Deployment Tools (which ship
+# oscdimg.exe) when it is missing. Requires elevation (see #Requires above).
+function Install-WindowsAdk {
+    param([string]$InstallPath)
+
+    $adkSetup = Join-Path $env:TEMP ('adksetup-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
+    $adkUrl   = 'https://go.microsoft.com/fwlink/?linkid=2289980'
+
+    Write-Host "Downloading Windows ADK installer ($adkUrl)..." -ForegroundColor Cyan
+    if (-not (Test-Path -LiteralPath $InstallPath)) {
+        New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
+    }
+    Invoke-WebRequest -Uri $adkUrl -OutFile $adkSetup -UseBasicParsing
+
+    Write-Host "Installing Windows ADK Deployment Tools (this can take several minutes)..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath $adkSetup `
+        -ArgumentList @('/quiet', '/installpath', $InstallPath, '/features', 'OptionId.DeploymentTools') `
+        -Wait -PassThru
+    if ($proc.ExitCode -ne 0) {
+        throw "Windows ADK setup exited with code $($proc.ExitCode)."
+    }
+    Remove-Item -LiteralPath $adkSetup -Force -ErrorAction SilentlyContinue
+}
+
+$dism = Resolve-Tool -Name 'dism.exe' -Candidates @(
+    (Join-Path $env:WINDIR 'System32\dism.exe')
+)
+if (-not $dism) {
+    # DISM ships with Windows; missing it is effectively fatal.
+    throw "Unable to locate dism.exe. Searched PATH and $env:WINDIR\System32\dism.exe."
+}
+
+$adkRoots = @()
+if ($AdkPath) { $adkRoots += $AdkPath }
+$adkRoots += @(
+    "${env:ProgramFiles(x86)}\Windows Kits\10",
+    "${env:ProgramFiles}\Windows Kits\10"
+) | Where-Object { $_ }
+
+$oscdimgCandidates = foreach ($r in $adkRoots) {
+    Join-Path $r 'Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
+    Join-Path $r 'Assessment and Deployment Kit\Deployment Tools\x86\Oscdimg\oscdimg.exe'
+}
+$oscdimg = Resolve-Tool -Name 'oscdimg.exe' -Candidates $oscdimgCandidates
+
+#------------------------------------------------------------------------------
+# Optional: list the install image indexes (-ListEditions) and exit. This only
+# needs DISM, so it runs before any ADK/oscdimg requirement.
+#------------------------------------------------------------------------------
+if ($ListEditions) {
+    Write-Host "Locating install image in source for edition listing..." -ForegroundColor Cyan
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        throw "SourcePath '$SourcePath' does not exist."
+    }
+    $installForList = $null
+    $isoToDismount  = $null
+    $srcItem = Get-Item -LiteralPath $SourcePath
+    if ($srcItem.PSIsContainer) {
+        $sDir = Join-Path $srcItem.FullName 'sources'
+        foreach ($c in (Join-Path $sDir 'install.wim'), (Join-Path $sDir 'install.esd')) {
+            if (Test-Path -LiteralPath $c) { $installForList = $c; break }
+        }
+    }
+    else {
+        $img = Mount-DiskImage -ImagePath (Resolve-Path -LiteralPath $SourcePath) -PassThru
+        $isoToDismount = (Resolve-Path -LiteralPath $SourcePath).Path
+        $drive = ($img | Get-Volume).DriveLetter + ':\'
+        $sDir  = Join-Path $drive 'sources'
+        foreach ($c in (Join-Path $sDir 'install.wim'), (Join-Path $sDir 'install.esd')) {
+            if (Test-Path -LiteralPath $c) { $installForList = $c; break }
+        }
+    }
+
+    if (-not $installForList) {
+        if ($isoToDismount) { Dismount-DiskImage -ImagePath $isoToDismount -ErrorAction SilentlyContinue | Out-Null }
+        throw "No install.wim or install.esd found under the source 'sources' folder."
+    }
+
+    Write-Host ''
+    Write-Host "Editions (image indexes) in: $installForList" -ForegroundColor Green
+    & $dism /Get-ImageInfo "/ImageFile:$installForList" /English
+
+    if ($isoToDismount) { Dismount-DiskImage -ImagePath $isoToDismount -ErrorAction SilentlyContinue | Out-Null }
+    return
+}
+
+#------------------------------------------------------------------------------
+# Auto-install ADK if oscdimg is missing (and the user did not opt out).
+#------------------------------------------------------------------------------
+if (-not $oscdimg) {
+    if ($NoAdkInstall) {
+        throw "oscdimg.exe not found and -NoAdkInstall was specified. Install the Windows ADK Deployment Tools manually or omit -NoAdkInstall."
+    }
+    Write-Warning "oscdimg.exe not found - downloading and installing the Windows ADK Deployment Tools (elevated)."
+    $adkInstallPath = if ($AdkPath) { $AdkPath } else { "${env:ProgramFiles(x86)}\Windows Kits\10" }
+    Install-WindowsAdk -InstallPath $adkInstallPath
+    $oscdimg = Resolve-Tool -Name 'oscdimg.exe' -Candidates $oscdimgCandidates
+    if (-not $oscdimg) {
+        throw "oscdimg.exe still not found after installing the ADK. Resolve it manually with -AdkPath."
+    }
+}
+
+Write-Host "dism    : $dism"
+Write-Host "oscdimg : $oscdimg"
+Write-Host ''
+
+#------------------------------------------------------------------------------
+# Work directory setup
+#------------------------------------------------------------------------------
+if (-not $WorkDir) {
+    $WorkDir = Join-Path $env:TEMP ("mkiso-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+}
+$stageDir   = Join-Path $WorkDir 'iso'
+$mountDir   = Join-Path $WorkDir 'mount'
+$driverDir  = Join-Path $WorkDir 'drivers'
+$virtioMnt  = Join-Path $WorkDir 'virtio-mnt'
+
+foreach ($d in $stageDir, $mountDir, $driverDir) {
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+}
+Write-Host "Work dir : $WorkDir"
+
+$diskImagesToDismount = New-Object System.Collections.Generic.List[string]
+$mountedForCleanup    = $null
+
+function Invoke-Checked {
+    param([string]$Exe, [string[]]$Args)
+    Write-Host ("> {0} {1}" -f (Split-Path -Leaf $Exe), ($Args -join ' ')) -ForegroundColor DarkGray
+    & $Exe @Args
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Exe failed with exit code $LASTEXITCODE"
+    }
+}
+
+#------------------------------------------------------------------------------
+# Step 1 - stage the source into a writable tree.
+#------------------------------------------------------------------------------
+if (-not (Test-Path -LiteralPath $SourcePath)) {
+    throw "SourcePath '$SourcePath' does not exist."
+}
+
+$sourceItem = Get-Item -LiteralPath $SourcePath
+if ($sourceItem.PSIsContainer) {
+    Write-Host "Staging directory contents from: $SourcePath" -ForegroundColor Cyan
+    # robocopy returns 0-7 as success.
+    & robocopy $SourcePath $stageDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
+}
+else {
+    Write-Host "Mounting source ISO: $SourcePath" -ForegroundColor Cyan
+    $img = Mount-DiskImage -ImagePath (Resolve-Path -LiteralPath $SourcePath) -PassThru
+    $diskImagesToDismount.Add((Resolve-Path -LiteralPath $SourcePath).Path)
+    $drive = ($img | Get-Volume).DriveLetter + ':\'
+    Write-Host "Mounted at $drive, copying to $stageDir..."
+    & robocopy $drive $stageDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
+}
+
+$sourcesDir = Join-Path $stageDir 'sources'
+if (-not (Test-Path -LiteralPath $sourcesDir)) {
+    throw "Staged tree is missing a 'sources' folder - not a valid Windows Setup layout."
+}
+
+$bootWim    = Join-Path $sourcesDir 'boot.wim'
+$installEsd = Join-Path $sourcesDir 'install.esd'
+$installWim = Join-Path $sourcesDir 'install.wim'
+
+if (-not (Test-Path -LiteralPath $bootWim)) {
+    throw "Missing $bootWim - boot.wim is required to inject WinPE drivers."
+}
+$installImage = $null
+foreach ($candidate in $installWim, $installEsd) {
+    if (Test-Path -LiteralPath $candidate) { $installImage = $candidate; break }
+}
+if (-not $installImage) {
+    throw "No install.wim or install.esd found under $sourcesDir."
+}
+Write-Host "boot.wim      : $bootWim"
+Write-Host "install image : $installImage"
+Write-Host ''
+
+#------------------------------------------------------------------------------
+# Step 2 - resolve virtio-win driver source.
+#------------------------------------------------------------------------------
+$virtioRoot = $null
+if ($VirtioSource -eq 'auto') {
+    # 'auto' (the default) fetches the stable virtio-win ISO when no local
+    # driver source was supplied ("if not available, download").
+    $virtioIso = Join-Path $WorkDir 'virtio-win.iso'
+    $url = 'https://fedorapeople.org/groups/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
+    Write-Host "Downloading virtio-win from $url ..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $url -OutFile $virtioIso -UseBasicParsing
+    $VirtioSource = $virtioIso
+}
+
+if (-not (Test-Path -LiteralPath $VirtioSource)) {
+    throw "VirtioSource '$VirtioSource' does not exist."
+}
+
+if ((Get-Item -LiteralPath $VirtioSource).PSIsContainer) {
+    $virtioRoot = (Resolve-Path -LiteralPath $VirtioSource).Path
+}
+else {
+    Write-Host "Mounting virtio-win ISO: $VirtioSource" -ForegroundColor Cyan
+    $vimg = Mount-DiskImage -ImagePath (Resolve-Path -LiteralPath $VirtioSource) -PassThru
+    $diskImagesToDismount.Add((Resolve-Path -LiteralPath $VirtioSource).Path)
+    $vdrive = ($vimg | Get-Volume).DriveLetter + ':\'
+    $virtioRoot = $vdrive
+}
+Write-Host "virtio root   : $virtioRoot"
+
+# Discover the per-driver subdirectories available for amd64.
+# virtio-win layout is: <DriverName>\<OSTag>\amd64\*.inf
+$driverNames = @(Get-ChildItem -LiteralPath $virtioRoot -Directory -ErrorAction SilentlyContinue |
+                 Where-Object { Test-Path (Join-Path $_.FullName '*\amd64') } |
+                 Select-Object -ExpandProperty Name)
+if (-not $driverNames) {
+    throw "No <driver>\<os>\amd64 structure found under $virtioRoot - is this really virtio-win?"
+}
+
+#------------------------------------------------------------------------------
+# Step 3 - decide virtio OS subdirectory.
+#------------------------------------------------------------------------------
+# Pull the build number from image index 1 so we can choose the right flavor.
+$infoXml = & $dism /Get-ImageInfo "/ImageFile:$installImage" /Index:1 /English | Out-String
+$build = $null
+if ($infoXml -match 'Version\s*:\s*\d+\.\d+\.(\d+)') { $build = [int]$matches[1] }
+
+function Get-DefaultVirtioFlavor([int]$build, [string[]]$available) {
+    # Build→OSTag map (best-effort for Windows Server). Fall through if not
+    # present in the virtio-win release.
+    $preferred = switch ($true) {
+        ($build -ge 26000) { @('2k25', 'w11', '2k22') ; break }
+        ($build -ge 22000) { @('2k22', 'w11', '2k25') ; break }
+        ($build -ge 20300) { @('2k22', 'w11')         ; break }
+        ($build -ge 20000) { @('2k22', 'w10')         ; break }
+        ($build -ge 17700) { @('2k19', 'w10')         ; break }
+        ($build -ge 14300) { @('2k16', 'w10')         ; break }
+        default            { @('w10')                 ; break }
+    }
+    foreach ($p in $preferred) { if ($available -contains $p) { return $p } }
+    return $available | Select-Object -First 1
+}
+
+# Discover OS tags that actually exist in the mounted virtio source.
+$osTags = @()
+foreach ($dn in $driverNames) {
+    foreach ($sub in Get-ChildItem -LiteralPath (Join-Path $virtioRoot $dn) -Directory -ErrorAction SilentlyContinue) {
+        if (Test-Path (Join-Path $sub.FullName 'amd64')) { $osTags += $sub.Name }
+    }
+}
+$osTags = $osTags | Sort-Object -Unique
+
+if ($VirtioFlavor -eq 'auto') {
+    if (-not $build) {
+        throw "Could not determine Windows build from $installImage and -VirtioFlavor is 'auto'."
+    }
+    $VirtioFlavor = Get-DefaultVirtioFlavor -build $build -available $osTags
+    Write-Host ("Detected Windows build {0}; using virtio flavor '{1}' (available: {2})" -f `
+        $build, $VirtioFlavor, ($osTags -join ', ')) -ForegroundColor Green
+}
+elseif ($osTags -notcontains $VirtioFlavor) {
+    throw "Requested VirtioFlavor '$VirtioFlavor' not in virtio-win source. Available: $($osTags -join ', ')"
+}
+
+# Step 4 - build a lean driver staging dir with only the chosen flavor's amd64 bits.
+Write-Host ("Copying virtio drivers ({0}\amd64) into {1}" -f $VirtioFlavor, $driverDir) -ForegroundColor Cyan
+$copiedAny = $false
+foreach ($dn in $driverNames) {
+    $src = Join-Path $virtioRoot "$dn\$VirtioFlavor\amd64"
+    if (Test-Path -LiteralPath $src) {
+        $dst = Join-Path $driverDir "$dn"
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        & robocopy $src $dst /E /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "robocopy failed copying virtio driver '$dn'." }
+        $copiedAny = $true
+    }
+}
+if (-not $copiedAny) {
+    throw "No driver subfolders matched flavor '$VirtioFlavor' under $virtioRoot."
+}
+Write-Host ''
+
+#------------------------------------------------------------------------------
+# Step 5 - helpers to mount, inject, and commit a WIM image.
+#------------------------------------------------------------------------------
+function Add-DriversToImage {
+    param(
+        [string]$ImageFile,
+        [int]   $Index,
+        [string]$DriverPath,
+        [string]$MountPoint
+    )
+
+    # Clean any stale mount at this path.
+    & $dism /Unmount-Image "/MountDir:$MountPoint" /Discard 2>$null | Out-Null
+    Remove-Item -LiteralPath $MountPoint -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $MountPoint | Out-Null
+
+    Write-Host (" - Mounting [{0}] index {1} ..." -f (Split-Path -Leaf $ImageFile), $Index) -ForegroundColor Cyan
+    $script:mountedForCleanup = $MountPoint
+    try {
+        Invoke-Checked $dism @(
+            '/Mount-Image',
+            "/ImageFile:$ImageFile",
+            "/Index:$Index",
+            "/MountDir:$MountPoint"
+        )
+
+        Invoke-Checked $dism @(
+            "/Image:$MountPoint",
+            '/Add-Driver',
+            "/Driver:$DriverPath",
+            '/Recurse',
+            '/ForceUnsigned'
+        )
+
+        Write-Host " - Committing..." -ForegroundColor Cyan
+        Invoke-Checked $dism @(
+            '/Unmount-Image',
+            "/MountDir:$MountPoint",
+            '/Commit'
+        )
+        $script:mountedForCleanup = $null
+    }
+    catch {
+        Write-Warning "Driver injection failed; discarding mount."
+        & $dism '/Unmount-Image' "/MountDir:$MountPoint" '/Discard' 2>$null | Out-Null
+        $script:mountedForCleanup = $null
+        throw
+    }
+}
+
+function Get-WimIndexes {
+    param([string]$ImageFile)
+    $out = & $dism /Get-ImageInfo "/ImageFile:$ImageFile" /English | Out-String
+    [regex]::Matches($out, 'Index\s*:\s*(\d+)') |
+        ForEach-Object { [int]$_.Groups[1].Value }
+}
+
+#------------------------------------------------------------------------------
+# Step 6 - slipstream into boot.wim (every index).
+#------------------------------------------------------------------------------
+# boot.wim typically has: 1 = Windows PE, 2 = Windows Setup.
+# Setup (index 2) is the one users actually land in; PE is a fallback. Inject
+# into both so virtio disks/NICs are usable regardless of which path loads.
+Write-Host "=== Slipstreaming boot.wim ===" -ForegroundColor Yellow
+attrib -r $bootWim 2>$null | Out-Null
+foreach ($idx in (Get-WimIndexes -ImageFile $bootWim)) {
+    Add-DriversToImage -ImageFile $bootWim -Index $idx -DriverPath $driverDir -MountPoint $mountDir
+}
+
+#------------------------------------------------------------------------------
+# Step 7 - slipstream into install.esd / install.wim.
+# ESD is converted to WIM first (modifying ESD is slow and brittle). The
+# resulting install.wim replaces install.esd in the staged tree; Windows
+# Setup accepts either.
+#------------------------------------------------------------------------------
+Write-Host ""
+Write-Host "=== Slipstreaming install image ===" -ForegroundColor Yellow
+
+$isEsd = ($installImage -like '*.esd')
+$targetWim = Join-Path $sourcesDir 'install.wim'
+
+if ($isEsd) {
+    $allIdx = Get-WimIndexes -ImageFile $installImage
+    $indexes = if ($EditionIndex) { $EditionIndex } else { $allIdx }
+    foreach ($i in $indexes) {
+        if ($allIdx -notcontains $i) {
+            throw "Edition index $i not present in $installImage (available: $($allIdx -join ', '))."
+        }
+    }
+
+    # Build a fresh install.wim containing only the chosen indexes.
+    if (Test-Path -LiteralPath $targetWim) { Remove-Item -LiteralPath $targetWim -Force }
+    foreach ($i in $indexes) {
+        Write-Host (" - Exporting ESD index {0} -> install.wim" -f $i) -ForegroundColor Cyan
+        Invoke-Checked $dism @(
+            '/Export-Image',
+            "/SourceImageFile:$installImage",
+            "/SourceIndex:$i",
+            "/DestinationImageFile:$targetWim",
+            '/Compress:max',
+            '/CheckIntegrity'
+        )
+    }
+    Remove-Item -LiteralPath $installImage -Force
+    $installImage = $targetWim
+}
+elseif ($EditionIndex) {
+    # install.wim already: rebuild to keep only requested indexes.
+    $allIdx = Get-WimIndexes -ImageFile $installImage
+    foreach ($i in $EditionIndex) {
+        if ($allIdx -notcontains $i) {
+            throw "Edition index $i not present in $installImage (available: $($allIdx -join ', '))."
+        }
+    }
+    $tmpWim = Join-Path $sourcesDir 'install.filtered.wim'
+    if (Test-Path -LiteralPath $tmpWim) { Remove-Item -LiteralPath $tmpWim -Force }
+    foreach ($i in $EditionIndex) {
+        Invoke-Checked $dism @(
+            '/Export-Image',
+            "/SourceImageFile:$installImage",
+            "/SourceIndex:$i",
+            "/DestinationImageFile:$tmpWim",
+            '/Compress:max',
+            '/CheckIntegrity'
+        )
+    }
+    Remove-Item -LiteralPath $installImage -Force
+    Move-Item -LiteralPath $tmpWim -Destination $installImage -Force
+}
+
+attrib -r $installImage 2>$null | Out-Null
+foreach ($idx in (Get-WimIndexes -ImageFile $installImage)) {
+    Add-DriversToImage -ImageFile $installImage -Index $idx -DriverPath $driverDir -MountPoint $mountDir
+}
+
+#------------------------------------------------------------------------------
+# Step 8 - build the bootable ISO with oscdimg.
+#------------------------------------------------------------------------------
+Write-Host ""
+Write-Host "=== Building ISO with oscdimg ===" -ForegroundColor Yellow
+
+$etfs    = Join-Path $stageDir 'boot\etfsboot.com'
+$efisys  = Join-Path $stageDir 'efi\microsoft\boot\efisys.bin'
+
+$bootData = $null
+if ((Test-Path -LiteralPath $etfs) -and (Test-Path -LiteralPath $efisys)) {
+    # Dual-boot: BIOS (etfsboot.com) + UEFI (efisys.bin).
+    $bootData = "2#p0,e,b$etfs#pEF,e,b$efisys"
+}
+elseif (Test-Path -LiteralPath $efisys) {
+    $bootData = "1#pEF,e,b$efisys"
+}
+elseif (Test-Path -LiteralPath $etfs) {
+    $bootData = "1#p0,e,b$etfs"
+}
+else {
+    throw "Neither boot\etfsboot.com nor efi\microsoft\boot\efisys.bin found in staged tree; cannot make a bootable ISO."
+}
+
+$outParent = Split-Path -Parent (Resolve-Path -LiteralPath $OutputIso -ErrorAction SilentlyContinue 2>$null)
+if (-not $outParent) { $outParent = Split-Path -Parent $OutputIso }
+if ($outParent -and -not (Test-Path -LiteralPath $outParent)) {
+    New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+}
+
+Invoke-Checked $oscdimg @(
+    '-m',               # ignore max image size
+    '-o',               # optimize storage by encoding duplicate files once
+    '-u2',              # UDF 2.x file system
+    '-udfver102',
+    "-l$Label",
+    "-bootdata:$bootData",
+    $stageDir,
+    $OutputIso
+)
+
+Write-Host ''
+Write-Host "ISO created: $OutputIso" -ForegroundColor Green
+Write-Host ("Size        : {0:N2} GiB" -f ((Get-Item -LiteralPath $OutputIso).Length / 1GB))
+
+#------------------------------------------------------------------------------
+# Cleanup
+#------------------------------------------------------------------------------
+foreach ($p in $diskImagesToDismount) {
+    try { Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null } catch { }
+}
+
+if (-not $KeepWork) {
+    Write-Host "Cleaning work dir: $WorkDir" -ForegroundColor DarkGray
+    Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+else {
+    Write-Host "Work dir preserved at: $WorkDir" -ForegroundColor DarkGray
+}
