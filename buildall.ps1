@@ -45,8 +45,15 @@
     work directory.
 
 .PARAMETER ConverterScript
-    Converter entry-point script name inside -ConverterDir. Defaults to
-    uup_download_windows.cmd.
+    Converter entry-point script inside -ConverterDir. Defaults to 'auto', which
+    searches for either uup_download_windows.cmd (the Windows download script
+    package) or convert.sh (the multiplatform bash converter). Set an explicit
+    name to pin one.
+
+.PARAMETER ConverterBash
+    Path to a bash interpreter (bash.exe) used only when the resolved converter
+    is convert.sh. Auto-detects WSL (C:\Windows\System32\bash.exe) or a bash.exe
+    on PATH (Git for Windows).
 
 .PARAMETER Arch
     Passed to dluup.ps1. Architecture: amd64 (default), arm64, x86, all.
@@ -127,7 +134,8 @@ param(
 
     [string]$ConverterDir,
     [string]$ConverterUrl,
-    [string]$ConverterScript = 'uup_download_windows.cmd',
+    [string]$ConverterScript = 'auto',
+    [string]$ConverterBash,
 
     [ValidateSet('amd64', 'arm64', 'x86', 'all')]
     [string]$Arch = 'amd64',
@@ -152,6 +160,10 @@ param(
     [ValidateLength(1, 32)]
     [string]$Label = 'WIN_SERVER_VIRTIO',
 
+    [switch]$Bios,
+    [string]$Unattend,
+    [System.Security.SecureString]$AdminPassword,
+
     [string]$WorkDir,
     [switch]$KeepWork
 )
@@ -170,6 +182,16 @@ if (-not $WorkDir) {
 }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 Write-Host "Work dir: $WorkDir"
+
+# Convert a Windows path to the form a bash interpreter expects: /mnt/<drive>/...
+# for WSL, or /<drive>/... for Git for Windows (MSYS) bash.
+function ConvertTo-BashPath {
+    param([string]$WindowsPath, [switch]$Wsl)
+    $resolved = (Resolve-Path -LiteralPath $WindowsPath).Path
+    $drive    = $resolved.Substring(0, 1).ToLower()
+    $rest     = $resolved.Substring(3) -replace '\\', '/'
+    if ($Wsl) { return "/mnt/$drive$rest" } else { return "/$drive$rest" }
+}
 
 #-------------------------------------------------------------------------------
 # Step 1 - obtain the UUP file set via dluup.ps1.
@@ -201,11 +223,18 @@ if ($DryRun) {
 }
 
 #-------------------------------------------------------------------------------
-# Step 2 - resolve the UUP Dump converter.
+# Step 2 - resolve the UUP Dump converter (the tool that turns the UUP files
+# into an installable image). Download it on demand when no local copy is given.
 #-------------------------------------------------------------------------------
 if (-not $ConverterDir) {
     if (-not $ConverterUrl) {
-        throw "Provide -ConverterDir (extracted UUP Dump Windows download script package) or -ConverterUrl. Get the package for your build from https://uupdump.net (choose 'Download using the Windows download script')."
+        # Default to the public, multiplatform UUP converter repository. Note:
+        # the per-build "Windows download script" package uupdump.net offers
+        # (which contains uup_download_windows.cmd) is generated on demand there
+        # and is the more native Windows option; supply -ConverterDir pointing at
+        # such a package, or set -ConverterUrl to its .zip, to use it.
+        $ConverterUrl = 'https://git.uupdump.net/uup-dump/converter/archive/master.zip'
+        Write-Host "No -ConverterDir/-ConverterUrl given; downloading default converter from $ConverterUrl" -ForegroundColor Cyan
     }
     $convZip = Join-Path $WorkDir 'uup-converter.zip'
     Write-Host "Downloading converter package from $ConverterUrl ..." -ForegroundColor Cyan
@@ -214,34 +243,78 @@ if (-not $ConverterDir) {
     New-Item -ItemType Directory -Force -Path $ConverterDir | Out-Null
     Expand-Archive -LiteralPath $convZip -DestinationPath $ConverterDir -Force
     Remove-Item -LiteralPath $convZip -Force
+    # Gitea archive downloads unpack into a single named subfolder; step in.
+    $topItems = @(Get-ChildItem -LiteralPath $ConverterDir)
+    if (($topItems.Count -eq 1) -and $topItems[0].PSIsContainer) {
+        $ConverterDir = $topItems[0].FullName
+    }
 }
 
-$convScript = Join-Path $ConverterDir $ConverterScript
-if (-not (Test-Path -LiteralPath $convScript)) {
-    throw "Converter script not found: $convScript. Verify -ConverterDir and -ConverterScript."
+# Resolve the converter entry script. 'auto' searches for either the Windows
+# download script (uup_download_windows.cmd) or the multiplatform bash script
+# (convert.sh); -ConverterScript can pin an explicit name.
+if ($ConverterScript -and ($ConverterScript -ne 'auto')) {
+    $convScript = Join-Path $ConverterDir $ConverterScript
+    if (-not (Test-Path -LiteralPath $convScript)) {
+        throw "Converter script not found: $convScript. Verify -ConverterDir and -ConverterScript."
+    }
 }
+else {
+    $convScriptItem = @(Get-ChildItem -LiteralPath $ConverterDir -Recurse -Include @('uup_download_windows.cmd', 'convert.sh') -ErrorAction SilentlyContinue |
+        Select-Object -First 1)
+    if (-not $convScriptItem) {
+        throw "Could not locate uup_download_windows.cmd or convert.sh under $ConverterDir. Specify -ConverterScript or provide a full converter package via -ConverterDir."
+    }
+    $convScript = $convScriptItem[0].FullName
+}
+$convDir = Split-Path -Parent $convScript
+Write-Host "Converter entry: $convScript"
 
 #-------------------------------------------------------------------------------
-# Step 3 - fold the parallel-downloaded UUP files into the converter dir so it
-# skips the download phase and goes straight to conversion.
-#-------------------------------------------------------------------------------
-Write-Host ''
-Write-Host '=== Step 2: merging UUP files into converter dir ===' -ForegroundColor Yellow
-Write-Host "From: $UupDir"
-Write-Host "To  : $ConverterDir"
-& robocopy $UupDir $ConverterDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
-
-#-------------------------------------------------------------------------------
-# Step 4 - run the UUP Dump converter (produces an .iso or a staged tree).
+# Step 3 - run the UUP Dump converter (produces an .iso or a staged tree).
 #-------------------------------------------------------------------------------
 Write-Host ''
 Write-Host '=== Step 3: running UUP Dump converter ===' -ForegroundColor Yellow
-$convProc = Start-Process -FilePath 'cmd.exe' `
-    -ArgumentList @('/c', $convScript) `
-    -WorkingDirectory $ConverterDir `
-    -RedirectStandardInput 'NUL' `
-    -NoNewWindow -Wait -PassThru
+if ($convScript -match 'convert\.sh$') {
+    # Multiplatform bash converter (convert.sh). Requires a bash interpreter on
+    # Windows: WSL (recommended - 'wsl --install' then 'apt install aria2
+    # cabextract wimtools chntpw genisoimage') or Git for Windows. The UUP files
+    # are passed by directory, so no merging is needed.
+    $bashExe = $null
+    if ($ConverterBash) {
+        $bashExe = $ConverterBash
+    }
+    else {
+        $b = Get-Command 'bash.exe' -ErrorAction SilentlyContinue
+        if ($b) { $bashExe = $b.Path }
+        elseif (Test-Path -LiteralPath "$env:WINDIR\System32\bash.exe") { $bashExe = "$env:WINDIR\System32\bash.exe" }
+    }
+    if (-not $bashExe) {
+        throw "convert.sh requires a bash interpreter (WSL or Git for Windows). Install one or pass -ConverterBash <path to bash.exe>."
+    }
+    $isWsl  = $bashExe -match 'System32\\bash\.exe'
+    $shArg  = ConvertTo-BashPath $convScript -Wsl:$isWsl
+    $uupArg = ConvertTo-BashPath $UupDir   -Wsl:$isWsl
+    $convProc = Start-Process -FilePath $bashExe `
+        -ArgumentList @($shArg, 'wim', $uupArg) `
+        -WorkingDirectory $convDir -Wait -PassThru -NoNewWindow
+}
+else {
+    # Windows download script package (uup_download_windows.cmd). Fold the
+    # parallel-downloaded UUP files into the converter dir so it skips the
+    # download phase and goes straight to conversion.
+    Write-Host '=== Step 3a: merging UUP files into converter dir ===' -ForegroundColor Yellow
+    Write-Host "From: $UupDir"
+    Write-Host "To  : $convDir"
+    & robocopy $UupDir $convDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
+
+    $convProc = Start-Process -FilePath 'cmd.exe' `
+        -ArgumentList @('/c', $convScript) `
+        -WorkingDirectory $convDir `
+        -RedirectStandardInput 'NUL' `
+        -NoNewWindow -Wait -PassThru
+}
 if ($convProc.ExitCode -ne 0) {
     throw "UUP Dump converter exited with code $($convProc.ExitCode)."
 }
@@ -280,6 +353,9 @@ $mkArgs = @(
 if ($EditionIndex) { $mkArgs += @('-EditionIndex', $EditionIndex) }
 if ($AdkPath)      { $mkArgs += @('-AdkPath', $AdkPath) }
 if ($NoAdkInstall) { $mkArgs += '-NoAdkInstall' }
+if ($Bios)         { $mkArgs += '-Bios' }
+if ($Unattend)     { $mkArgs += @('-Unattend', $Unattend) }
+if ($AdminPassword) { $mkArgs += @('-AdminPassword', $AdminPassword) }
 if ($KeepWork)     { $mkArgs += '-KeepWork' }
 
 & (Join-Path $scriptDir 'mkiso.ps1') @mkArgs

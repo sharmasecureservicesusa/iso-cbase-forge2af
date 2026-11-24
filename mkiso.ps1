@@ -3,7 +3,8 @@
 <#
 .SYNOPSIS
     Slipstream virtio-win drivers into a Windows install image (install.esd /
-    install.wim and boot.wim) and build a bootable UEFI+BIOS ISO with
+    install.wim and boot.wim) and build a bootable UEFI ISO (UEFI-only by
+    default; add -Bios for BIOS dual-boot) with
     oscdimg from the Windows ADK.
 
 .DESCRIPTION
@@ -31,7 +32,9 @@
          edition indexes. ESD images are converted to WIM first because
          mounting/modifying ESD is impractically slow; the resulting
          install.wim replaces install.esd in the staged tree.
-      7. Call oscdimg to produce a dual-boot (UEFI + BIOS) ISO.
+      7. Call oscdimg to produce a UEFI bootable ISO (UEFI-only by default;
+         -Bios adds a BIOS/legacy boot entry), optionally embedding an
+         autounattend.xml answer file so the image installs hands-off.
 
 .PARAMETER SourcePath
     Either a directory containing an extracted Windows Setup tree (with
@@ -80,6 +83,23 @@
 .PARAMETER Label
     Volume label for the ISO. Defaults to 'WIN_SERVER_VIRTIO'. Max 32 chars.
 
+.PARAMETER Bios
+    By default a UEFI-only ISO is produced: it boots straight into Setup with no
+    prompt (efisys_noprompt.bin when present, otherwise efisys.bin). Pass -Bios
+    to also add a BIOS/legacy boot entry, producing a dual-boot ISO.
+
+.PARAMETER Unattend
+    Path to a custom autounattend.xml that is copied to the root of the staged
+    ISO so Windows Setup applies it automatically. If omitted, a built-in answer
+    file is generated: it accepts the EULA, wipes disk 0 with a UEFI GPT layout,
+    installs the first edition of the resulting image, and runs OOBE hands-off.
+    Pair with -AdminPassword to set the local Administrator password (a default
+    of 'Passw0rd!' is used when -AdminPassword is not supplied).
+
+.PARAMETER AdminPassword
+    SecureString password for the built-in autounattend.xml's local
+    Administrator account. Only used when -Unattend is not supplied.
+
 .EXAMPLE
     .\mkiso.ps1 -SourcePath D:\ServerISO -OutputIso D:\WinServer-virtio.iso `
                 -VirtioSource D:\virtio-win.iso
@@ -110,6 +130,12 @@ param(
     [string]$AdkPath,
 
     [switch]$NoAdkInstall,
+
+    [switch]$Bios,
+
+    [string]$Unattend,
+
+    [System.Security.SecureString]$AdminPassword,
 
     [switch]$ListEditions,
 
@@ -489,6 +515,130 @@ function Get-WimIndexes {
         ForEach-Object { [int]$_.Groups[1].Value }
 }
 
+# Build a minimal, hands-off answer file (autounattend.xml). It targets the first
+# index of the resulting install image, lays down a UEFI/GPT disk layout, accepts
+# the EULA, and skips OOBE prompts. $AdminPassword must be plaintext here.
+function New-AutounattendXml {
+    param(
+        [int]   $ImageIndex,
+        [string]$AdminPassword
+    )
+    @"
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <SetupUILanguage>
+        <UILanguage>en-US</UILanguage>
+      </SetupUILanguage>
+      <InputLocale>en-US</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <AcceptEula>true</AcceptEula>
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+        <ProductKey>
+          <WillShowUI>OnError</WillShowUI>
+        </ProductKey>
+      </UserData>
+      <DiskConfiguration>
+        <Disk wcm:action="add">
+          <CreatePartitions>
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Type>EFI</Type>
+              <Size>100</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Type>MSR</Type>
+              <Size>16</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>3</Order>
+              <Type>Primary</Type>
+              <Extend>true</Extend>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Label>System</Label>
+              <Format>FAT32</Format>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>2</PartitionID>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>3</Order>
+              <PartitionID>3</PartitionID>
+              <Label>Windows</Label>
+              <Format>NTFS</Format>
+            </ModifyPartition>
+          </ModifyPartitions>
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+        </Disk>
+      </DiskConfiguration>
+      <ImageInstall>
+        <OSImage>
+          <InstallFrom>
+            <MetaData wcm:action="add">
+              <Key>/IMAGE/INDEX</Key>
+              <Value>$ImageIndex</Value>
+            </MetaData>
+          </InstallFrom>
+          <InstallTo>
+            <DiskID>0</DiskID>
+            <PartitionID>3</PartitionID>
+          </InstallTo>
+        </OSImage>
+      </ImageInstall>
+    </component>
+  </settings>
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <TimeZone>UTC</TimeZone>
+    </component>
+  </settings>
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <UserAccounts>
+        <AdministratorPassword>
+          <Value>$AdminPassword</Value>
+          <PlainText>true</PlainText>
+        </AdministratorPassword>
+      </UserAccounts>
+      <TimeZone>UTC</TimeZone>
+      <OOBE>
+        <HideEULAPage>true</HideEULAPage>
+        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+        <ProtectYourPC>1</ProtectYourPC>
+        <SkipMachineOOBE>true</SkipMachineOOBE>
+        <SkipUserOOBE>true</SkipUserOOBE>
+      </OOBE>
+      <AutoLogon>
+        <Enabled>true</Enabled>
+        <LogonCount>1</LogonCount>
+        <Username>Administrator</Username>
+        <Password>
+          <Value>$AdminPassword</Value>
+          <PlainText>true</PlainText>
+        </Password>
+      </AutoLogon>
+    </component>
+  </settings>
+</unattend>
+"@
+}
+
 #------------------------------------------------------------------------------
 # Step 6 - slipstream into boot.wim (every index).
 #------------------------------------------------------------------------------
@@ -568,27 +718,57 @@ foreach ($idx in (Get-WimIndexes -ImageFile $installImage)) {
 }
 
 #------------------------------------------------------------------------------
+# Step 7.5 - prepare autounattend.xml (hands-off install).
+#------------------------------------------------------------------------------
+$autoUnattendPath = Join-Path $stageDir 'autounattend.xml'
+if ($Unattend) {
+    if (-not (Test-Path -LiteralPath $Unattend)) {
+        throw "Unattend file not found: $Unattend"
+    }
+    Write-Host "Copying custom autounattend.xml: $Unattend" -ForegroundColor Cyan
+    Copy-Item -LiteralPath $Unattend -Destination $autoUnattendPath -Force
+}
+else {
+    # After filtering/export the desired edition always lands as the first index
+    # in the resulting install image (see Step 7), so /IMAGE/INDEX = 1 targets
+    # it automatically.
+    $unattendIndex = 1
+    $plainPw = if ($AdminPassword) {
+        [System.Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($AdminPassword))
+    } else {
+        Write-Warning "No -AdminPassword supplied; built-in autounattend.xml will use the default password 'Passw0rd!'."
+        'Passw0rd!'
+    }
+    Write-Host "Generating autounattend.xml (installs image index $unattendIndex, UEFI GPT)..." -ForegroundColor Cyan
+    $auXml = New-AutounattendXml -ImageIndex $unattendIndex -AdminPassword $plainPw
+    Set-Content -LiteralPath $autoUnattendPath -Value $auXml -Encoding UTF8
+}
+
+#------------------------------------------------------------------------------
 # Step 8 - build the bootable ISO with oscdimg.
 #------------------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== Building ISO with oscdimg ===" -ForegroundColor Yellow
 
-$etfs    = Join-Path $stageDir 'boot\etfsboot.com'
-$efisys  = Join-Path $stageDir 'efi\microsoft\boot\efisys.bin'
+$etfs        = Join-Path $stageDir 'boot\etfsboot.com'
+$efisys      = Join-Path $stageDir 'efi\microsoft\boot\efisys.bin'
+$efiNoPrompt = Join-Path $stageDir 'efi\microsoft\boot\efisys_noprompt.bin'
 
 $bootData = $null
-if ((Test-Path -LiteralPath $etfs) -and (Test-Path -LiteralPath $efisys)) {
+if ($Bios) {
     # Dual-boot: BIOS (etfsboot.com) + UEFI (efisys.bin).
+    if (-not (Test-Path -LiteralPath $etfs))  { throw "BIOS requested but boot\etfsboot.com missing in staged tree." }
+    if (-not (Test-Path -LiteralPath $efisys)) { throw "BIOS requested but efi\microsoft\boot\efisys.bin missing in staged tree." }
     $bootData = "2#p0,e,b$etfs#pEF,e,b$efisys"
 }
-elseif (Test-Path -LiteralPath $efisys) {
-    $bootData = "1#pEF,e,b$efisys"
-}
-elseif (Test-Path -LiteralPath $etfs) {
-    $bootData = "1#p0,e,b$etfs"
-}
 else {
-    throw "Neither boot\etfsboot.com nor efi\microsoft\boot\efisys.bin found in staged tree; cannot make a bootable ISO."
+    # UEFI-only, no boot prompt (auto-boot straight into Setup).
+    $uefiBin = if (Test-Path -LiteralPath $efiNoPrompt) { $efiNoPrompt } else { $efisys }
+    if (-not (Test-Path -LiteralPath $uefiBin)) {
+        throw "UEFI boot file (efi\microsoft\boot\efisys_noprompt.bin or efisys.bin) not found in staged tree."
+    }
+    $bootData = "1#pEF,e,b$uefiBin"
 }
 
 $outParent = Split-Path -Parent (Resolve-Path -LiteralPath $OutputIso -ErrorAction SilentlyContinue 2>$null)
