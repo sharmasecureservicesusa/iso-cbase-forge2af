@@ -85,7 +85,8 @@
     Passed to dluup.ps1. Specific edition(s) to download.
 
 .PARAMETER IncludeCumulativeUpdates
-    Passed to dluup.ps1. Include 'Cumulative Update' builds.
+    Passed to dluup.ps1. Include update-package builds (Cumulative/OOBE/Preview
+    updates), which are excluded by default because they are not installable.
 
 .PARAMETER ThrottleLimit
     Passed to dluup.ps1. Concurrent downloads.

@@ -47,9 +47,9 @@
     selected language and exit. Useful for discovering valid -Edition values.
 
 .PARAMETER IncludeCumulativeUpdates
-    Include builds whose title starts with "Cumulative Update". These produce
-    update packages, not fresh installable ISOs, so they are excluded by
-    default when hunting for the newest full Windows Server build.
+    Include update-package builds (Cumulative/OOBE/Preview updates and the
+    like). These are single-file update payloads, not fresh installable media,
+    so they are excluded by default when hunting for the newest full build.
 
 .PARAMETER ThrottleLimit
     Maximum concurrent downloads. Defaults to 8.
@@ -168,8 +168,22 @@ function Invoke-UupApi {
     }
 }
 
+function Test-InstallableBuildTitle {
+    # UUP Dump's date-sorted search mixes real installable builds with update
+    # packages, e.g. "OOBE Update for Windows 11 - KB5130475 (26300.9792)",
+    # "Preview Update for Windows 11 (26300.10075)" or the classic
+    # "Cumulative Update for Windows Server 2025 (...)". Update packages are
+    # single-file payloads: /get.php rejects them with UNSUPPORTED_COMBINATION
+    # when asked for every edition, so they must never be picked as the target
+    # build. They are consistently titled "<Something> Update for Windows ...";
+    # installable builds are titled "Windows ... Build/channel". "Feature update
+    # to Windows ..." entries carry full install media and do not match.
+    param([string]$Title)
+    return ($Title -notmatch 'Update for Windows')
+}
+
 #------------------------------------------------------------------------------
-# Step 1 - locate the newest Windows Server build in the UUP Dump database.
+# Step 1 - locate the newest matching build in the UUP Dump database.
 #------------------------------------------------------------------------------
 Write-Host "Querying UUP Dump for '$Search' builds..." -ForegroundColor Cyan
 $list = Invoke-UupApi -Endpoint 'listid.php' -Query @{ search = $Search; sortByDate = 1 }
@@ -188,7 +202,7 @@ if ($Arch -ne 'all') {
     $builds = @($builds | Where-Object { $_.arch -eq $Arch })
 }
 if (-not $IncludeCumulativeUpdates) {
-    $builds = @($builds | Where-Object { $_.title -notmatch '^Cumulative Update' })
+    $builds = @($builds | Where-Object { Test-InstallableBuildTitle $_.title })
 }
 if (-not $builds) {
     throw "No builds match arch '$Arch' for search '$Search' (IncludeCumulativeUpdates=$IncludeCumulativeUpdates)."
