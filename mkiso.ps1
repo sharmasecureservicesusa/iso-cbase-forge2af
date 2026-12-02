@@ -421,48 +421,89 @@ Write-Host ''
 #------------------------------------------------------------------------------
 # Step 2 - resolve virtio-win driver source.
 #------------------------------------------------------------------------------
+
+# Sortable key for virtio-win archive directory names such as '0.1.302-1'.
+function Get-VirtioVersionKey {
+    param([string]$Version)
+    ($Version -split '[.\-]' | ForEach-Object { '{0:D6}' -f [int]$_ }) -join '.'
+}
+
 $virtioRoot = $null
 if ($VirtioSource -eq 'auto') {
-    # 'auto' (the default) fetches the stable virtio-win ISO when no local
-    # driver source was supplied ("if not available, download").
+    # 'auto' (the default) fetches a virtio-win ISO when no local driver source
+    # was supplied ("if not available, download").
     #
-    # The upstream group path is /groups/virt/ (not /groups/virtio-win/); the
-    # stable alias 301-redirects into archive-virtio. Both entries are tried and
-    # the payload is size-checked so an HTML error page can never be mistaken
-    # for an ISO (which surfaced later as "file or directory is corrupted").
-    $virtioIso = Join-Path $WorkDir 'virtio-win.iso'
-    $virtioUrls = if ($VirtioUrl) {
-        @($VirtioUrl)
-    }
-    else {
-        @(
-            'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
-            'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso'
-        )
-    }
-
-    # A real virtio-win ISO is several hundred MB; anything small is an error page.
+    # The upstream group path is /groups/virt/ (not /groups/virtio-win/), and the
+    # stable/latest aliases 301-redirect to a plain http:// URL. Some CI egress
+    # proxies answer that http hop with a small block page, which is then written
+    # to disk and only surfaces much later as "file or directory is corrupted".
+    # So resolve the newest build from the HTTPS archive index and download the
+    # versioned file directly, never following an http redirect. Every payload
+    # is size-checked, and curl.exe is used as a fallback.
+    $virtioIso      = Join-Path $WorkDir 'virtio-win.iso'
     $minVirtioBytes = 50MB
     $downloaded     = $false
-    foreach ($url in $virtioUrls) {
+
+    $base = 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads'
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($VirtioUrl) { $candidates.Add($VirtioUrl) }
+    else {
         try {
-            Write-Host "Downloading virtio-win from $url ..." -ForegroundColor Cyan
-            if (Test-Path -LiteralPath $virtioIso) { Remove-Item -LiteralPath $virtioIso -Force }
-            Invoke-WebRequest -Uri $url -OutFile $virtioIso -UseBasicParsing -MaximumRedirection 10
-            $len = (Get-Item -LiteralPath $virtioIso).Length
-            if ($len -lt $minVirtioBytes) {
-                throw ("downloaded only {0:N1} KiB - that is an error page, not an ISO" -f ($len / 1KB))
+            $indexHtml = (Invoke-WebRequest -Uri "$base/archive-virtio/" -UseBasicParsing `
+                -Headers @{ 'User-Agent' = 'winuup' }).Content
+            $versions = [regex]::Matches($indexHtml, 'virtio-win-(\d+\.\d+\.\d+-\d+)') |
+                ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+            $best = $versions |
+                Sort-Object -Property @{ Expression = { Get-VirtioVersionKey $_ } } |
+                Select-Object -Last 1
+            if ($best) {
+                $stem = $best -replace '-\d+$', ''
+                Write-Host "Newest virtio-win build: $best" -ForegroundColor Cyan
+                foreach ($name in @("virtio-win-$stem.iso", 'virtio-win.iso', "virtio-win-$best.iso")) {
+                    $candidates.Add("$base/archive-virtio/virtio-win-$best/$name")
+                }
             }
-            Write-Host ("virtio-win ISO : {0:N1} MiB" -f ($len / 1MB)) -ForegroundColor Green
-            $downloaded = $true
-            break
         }
         catch {
-            Write-Warning "Could not use $url : $($_.Exception.Message)"
+            Write-Warning "Could not read the virtio-win archive index: $($_.Exception.Message)"
         }
+        # Last resorts: the aliases (they work when http redirects are allowed).
+        $candidates.Add("$base/stable-virtio/virtio-win.iso")
+        $candidates.Add("$base/latest-virtio/virtio-win.iso")
     }
+
+    $curlExe = (Get-Command 'curl.exe' -ErrorAction SilentlyContinue).Source
+    foreach ($url in $candidates) {
+        foreach ($method in @('iwr', 'curl')) {
+            if ($method -eq 'curl' -and -not $curlExe) { continue }
+            try {
+                Write-Host "Downloading virtio-win from $url ($method) ..." -ForegroundColor Cyan
+                if (Test-Path -LiteralPath $virtioIso) { Remove-Item -LiteralPath $virtioIso -Force }
+                if ($method -eq 'iwr') {
+                    Invoke-WebRequest -Uri $url -OutFile $virtioIso -UseBasicParsing -MaximumRedirection 10
+                }
+                else {
+                    $curlArgs = @('-L', '--fail', '-sS', '-o', $virtioIso, $url)
+                    & $curlExe @curlArgs
+                    if ($LASTEXITCODE -ne 0) { throw "curl exited with $LASTEXITCODE" }
+                }
+                $len = (Get-Item -LiteralPath $virtioIso).Length
+                if ($len -lt $minVirtioBytes) {
+                    throw ("downloaded only {0:N1} KiB - that is an error page, not an ISO" -f ($len / 1KB))
+                }
+                Write-Host ("virtio-win ISO : {0:N1} MiB" -f ($len / 1MB)) -ForegroundColor Green
+                $downloaded = $true
+                break
+            }
+            catch {
+                Write-Warning "  $method failed: $($_.Exception.Message)"
+            }
+        }
+        if ($downloaded) { break }
+    }
+
     if (-not $downloaded) {
-        throw "Could not download virtio-win from any known URL. Pass -VirtioSource <iso-or-dir> or -VirtioUrl <url>."
+        throw "Could not download virtio-win. Pass -VirtioSource <iso-or-dir> or -VirtioUrl <url>."
     }
     $VirtioSource = $virtioIso
 }
