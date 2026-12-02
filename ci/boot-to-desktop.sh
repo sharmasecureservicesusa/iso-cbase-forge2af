@@ -18,17 +18,17 @@
 #
 # Detection strategy
 # ------------------
-# The desktop is detected by looking for a taskbar: a horizontal strip at the
-# bottom of the framebuffer whose colour clearly differs from the rest of the
-# screen and is darker. This is deliberately heuristic and tunable via the
-# TASKBAR_DIST / TASKBAR_DARKER thresholds below. Every screenshot is kept in
-# <workdir>/shot-*.png so a human can confirm the result (the workflow uploads
-# them as the "boot-evidence" artifact).
+# Pass/fail is deterministic, not visual. The answer file built by mkiso.ps1
+# (or a custom -Unattend) runs `echo AUTOBOOT_OK>COM1` from FirstLogonCommands,
+# and this script wires QEMU's first serial port to $WORK/serial.log. Seeing the
+# token proves that Setup completed, OOBE finished and AutoLogon actually
+# reached the desktop.
 #
-# For a deterministic signal, add a FirstLogonCommands/RunSynchronous entry to
-# the answer file that writes a marker file to a second (FAT32) virtio disk,
-# and check for that disk's contents here instead of the screenshot heuristic.
-# That is the recommended hardening when this test gates releases.
+# Screenshots are still captured every INTERVAL_SEC into $WORK/shot-*.png (the
+# workflow uploads them as the "boot-evidence" artifact) and their colour
+# statistics are logged for humans, but pixels never decide the result - a dark
+# strip at the bottom of a Setup or boot screen is far too easy to match. Set
+# MARKER_TOKEN to change the token if you supply your own answer file.
 
 set -euo pipefail
 
@@ -85,6 +85,7 @@ qemu-system-x86_64 \
   -netdev user,id=n0 \
   -device virtio-net-pci,netdev=n0 \
   -vga std \
+  -serial "file:$WORK/serial.log" \
   -display none \
   -monitor unix:"$WORK/mon.sock",server,nowait \
   -pidfile "$WORK/qemu.pid" \
@@ -124,54 +125,72 @@ strip_rgb() { "$CONVERT" "$1" -gravity south -crop 100%x6% +repage -resize 1x1\!
 sqdist() { local a=$(( (($1-$4)*($1-$4)) + (($2-$5)*($2-$5)) + (($3-$6)*($3-$6)) )); echo "$a"; }
 luma()   { echo $(( (299*$1 + 587*$2 + 114*$3) / 1000 )); }
 
-# ---- poll until desktop or timeout ------------------------------------------
-deadline=$(( $(date +%s) + BOOT_TIMEOUT_MINUTES * 60 ))
+# ---- poll until the guest signals first logon, or timeout -------------------
+#
+# Pass/fail is driven by a deterministic marker, not by looking at pixels: the
+# answer file's FirstLogonCommands runs `echo AUTOBOOT_OK>COM1` at first logon,
+# and this QEMU has the first serial port wired to $WORK/serial.log. Seeing the
+# marker therefore proves that Setup completed, OOBE finished and AutoLogon
+# actually reached the desktop. Screenshots are still captured as evidence, but
+# they no longer decide the result (a dark strip is far too easy to match on a
+# Setup or boot screen).
+MARKER_TOKEN="${MARKER_TOKEN:-AUTOBOOT_OK}"
+SERIAL_LOG="$WORK/serial.log"
+: > "$SERIAL_LOG" 2>/dev/null || true
+
+start=$(date +%s)
+deadline=$(( start + BOOT_TIMEOUT_MINUTES * 60 ))
 i=0
+next_shot=$start
 desktop=0
 
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  i=$((i+1))
-
   # VM must still be alive.
   if [ -f "$WORK/qemu.pid" ] && ! kill -0 "$(cat "$WORK/qemu.pid")" 2>/dev/null; then
-    die "VM exited before reaching the desktop (screenshots in $WORK)"
+    die "VM exited before signalling first logon (screenshots in $WORK)"
   fi
 
-  png="$WORK/shot-$i.png"
-  if screenshot "$png"; then
-    full="$(mean_rgb "$png")"   || true
-    strip="$(strip_rgb "$png")" || true
+  if grep -q "$MARKER_TOKEN" "$SERIAL_LOG" 2>/dev/null; then
+    elapsed=$(( $(date +%s) - start ))
+    log "Guest signalled first logon (marker '$MARKER_TOKEN' on COM1) after ~${elapsed}s."
+    screenshot "$WORK/shot-final.png" || true
+    desktop=1
+    break
+  fi
 
-    if [ -n "$full" ] && [ -n "$strip" ]; then
-      read -r fr fg fb <<< "$full"
-      read -r sr sg sb <<< "$strip"
-      d="$(sqdist "$fr" "$fg" "$fb" "$sr" "$sg" "$sb")"
-      fl="$(luma "$fr" "$fg" "$fb")"
-      sl="$(luma "$sr" "$sg" "$sb")"
-      log "shot-$i full=($fr,$fg,$fb) strip=($sr,$sg,$sb) dist=$d lum_full=$fl lum_strip=$sl"
-
-      if [ "$d" -gt "$TASKBAR_DIST" ] && [ "$sl" -lt "$fl" ]; then
-        log "Desktop reached (taskbar detected) after ~$(( i * INTERVAL_SEC ))s."
-        desktop=1
-        break
+  # Periodic evidence screenshot with colour stats, for humans debugging a run.
+  now=$(date +%s)
+  if [ "$now" -ge "$next_shot" ]; then
+    i=$((i+1))
+    png="$WORK/shot-$i.png"
+    if screenshot "$png"; then
+      full="$(mean_rgb "$png")"   || true
+      strip="$(strip_rgb "$png")" || true
+      if [ -n "$full" ] && [ -n "$strip" ]; then
+        read -r fr fg fb <<< "$full"
+        read -r sr sg sb <<< "$strip"
+        log "shot-$i full=($fr,$fg,$fb) strip=($sr,$sg,$sb) dist=$(sqdist "$fr" "$fg" "$fb" "$sr" "$sg" "$sb")"
+      else
+        log "shot-$i: could not sample framebuffer"
       fi
     else
-      log "shot-$i: could not sample framebuffer"
+      log "shot-$i: screenshot failed"
     fi
-  else
-    log "shot-$i: screenshot failed"
+    next_shot=$(( now + INTERVAL_SEC ))
   fi
 
-  sleep "$INTERVAL_SEC"
+  sleep 10
 done
 
 # ---- result -----------------------------------------------------------------
 pkill -F "$WORK/qemu.pid" 2>/dev/null || true
 
 if [ "$desktop" -eq 1 ]; then
-  log "PASS: ISO autobooted to desktop."
+  log "PASS: ISO installed, auto-logged on and reached the desktop."
   exit 0
 else
-  log "STUCK: AutoLogon did not complete within ${BOOT_TIMEOUT_MINUTES} min - guest never reached the desktop."
+  log "STUCK: no first-logon marker within ${BOOT_TIMEOUT_MINUTES} min - Setup/OOBE/AutoLogon did not complete."
+  log "Serial log ($SERIAL_LOG) tail:"
+  tail -c 2000 "$SERIAL_LOG" 2>/dev/null || true
   exit 1
 fi

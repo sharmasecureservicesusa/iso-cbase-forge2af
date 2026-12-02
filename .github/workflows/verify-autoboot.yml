@@ -86,7 +86,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
-          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1') {
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1') {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
             Write-Host "$f parses OK"
           }
@@ -111,6 +111,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-install-index-resolution.ps1')
+
+      - name: autounattend.xml generation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-unattend-xml.ps1')
 
   build:
     name: Build ISO (Blacksmith Windows)

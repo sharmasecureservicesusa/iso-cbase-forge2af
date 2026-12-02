@@ -105,6 +105,13 @@ try {
         $enabledValue = if ($null -ne $enabled) { $enabled.InnerText } else { $null }
         Assert ($enabledValue -eq 'true') "AutoLogon/Enabled=true (got: '$enabledValue')"
 
+        # The Linux boot test decides pass/fail from this marker on COM1.
+        $flc = Get-LocalNode -Doc $xml -LocalName 'FirstLogonCommands'
+        $markerCmd = if ($null -ne $flc) { $flc.SelectSingleNode(".//*[local-name()='CommandLine']") } else { $null }
+        $markerText = if ($null -ne $markerCmd) { $markerCmd.InnerText } else { '' }
+        Assert ($markerText -match 'AUTOBOOT_OK') `
+            "FirstLogonCommands writes the AUTOBOOT_OK marker (got: '$markerText')"
+
         # Informational OOBE checks (not hard failures).
         Write-Host '  [INFO] OOBE hands-off settings:' -ForegroundColor DarkGray
         foreach ($name in 'HideEULAPage', 'SkipMachineOOBE', 'SkipUserOOBE', 'HideOnlineAccountScreens') {

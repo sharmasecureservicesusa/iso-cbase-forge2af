@@ -929,6 +929,18 @@ function New-AutounattendXml {
           <PlainText>true</PlainText>
         </Password>
       </AutoLogon>
+      <!-- Deterministic "reached the desktop" signal for ci/boot-to-desktop.sh:
+           the first logon writes a token to COM1, which the test harness wires
+           to a host file. Harmless on machines without a COM1 (the failure is
+           swallowed and OOBE continues). -->
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Description>Signal the autoboot test over COM1</Description>
+          <CommandLine>cmd /c "echo AUTOBOOT_OK&gt;COM1 2&gt;nul"</CommandLine>
+          <RequiresUserInput>false</RequiresUserInput>
+        </SynchronousCommand>
+      </FirstLogonCommands>
     </component>
   </settings>
 </unattend>
