@@ -237,6 +237,16 @@ function ConvertTo-BashPath {
     if ($Wsl) { return "/mnt/$drive$rest" } else { return "/$drive$rest" }
 }
 
+# Join arguments into a single command line for Start-Process. -ArgumentList
+# given an array joins elements with bare spaces and does not quote them, so a
+# path containing a space would silently split into two arguments.
+function Format-ArgLine {
+    param([string[]]$Arguments)
+    ($Arguments | Where-Object { $null -ne $_ } | ForEach-Object {
+        if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
+    }) -join ' '
+}
+
 #-------------------------------------------------------------------------------
 # Converter helpers (shared by Step 2 and Step 3).
 #-------------------------------------------------------------------------------
@@ -389,7 +399,12 @@ if (-not $ConverterDir) {
     }
     else {
         $sevenZ = Resolve-7zExe -DownloadDir $WorkDir
-        & $sevenZ 'x', $convArchive, "-o$ConverterDir", '-y' | Out-Null
+        # Pass the arguments as an explicit array. Inline comma lists after a
+        # variable command (& $exe 'a', 'b') can be collapsed by PowerShell's
+        # native argument binder into a single literal token ('a',) that the
+        # tool rejects as an unsupported command.
+        $sevenZArgs = @('x', $convArchive, "-o$ConverterDir", '-y')
+        & $sevenZ @sevenZArgs | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Extractor exited with code $LASTEXITCODE while unpacking $convArchive" }
     }
     Remove-Item -LiteralPath $convArchive -Force
@@ -431,8 +446,9 @@ if ($convScript -match 'convert\.sh$') {
     $isWsl  = $bashExe -match 'System32\\bash\.exe'
     $shArg  = ConvertTo-BashPath $convScript -Wsl:$isWsl
     $uupArg = ConvertTo-BashPath $uupStage   -Wsl:$isWsl
+    $bashArgLine = Format-ArgLine @($shArg, 'wim', $uupArg)
     $convProc = Start-Process -FilePath $bashExe `
-        -ArgumentList @($shArg, 'wim', $uupArg) `
+        -ArgumentList $bashArgLine `
         -WorkingDirectory $convDir -Wait -PassThru -NoNewWindow
 }
 elseif ($convScript -match 'convert-UUP\.cmd$') {
@@ -474,11 +490,15 @@ elseif ($convScript -match 'convert-UUP\.cmd$') {
     Set-ConvertConfigValue -Path $convIni -Key 'SkipISO'   -Value $skipIsoValue
 
     Write-Host '=== Step 3b: running convert-UUP.cmd ===' -ForegroundColor Yellow
-    $convArgs = @('/c', $convScript)
+    # Reference the script by leaf name (WorkingDirectory is its folder) so the
+    # command token needs no quoting; cmd.exe mangles /c when the first token
+    # is quoted and further arguments follow.
+    $convArgs = @('/c', (Split-Path -Leaf $convScript))
     if ($uupStage -ne $convDir) { $convArgs += $uupStage }
+    $convArgLine = Format-ArgLine $convArgs
 
     $convProc = Start-Process -FilePath 'cmd.exe' `
-        -ArgumentList $convArgs `
+        -ArgumentList $convArgLine `
         -WorkingDirectory $convDir `
         -RedirectStandardInput 'NUL' `
         -NoNewWindow -Wait -PassThru
@@ -491,8 +511,9 @@ else {
     & robocopy $UupDir $convDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
 
+    $convArgLine = Format-ArgLine @('/c', (Split-Path -Leaf $convScript))
     $convProc = Start-Process -FilePath 'cmd.exe' `
-        -ArgumentList @('/c', $convScript) `
+        -ArgumentList $convArgLine `
         -WorkingDirectory $convDir `
         -RedirectStandardInput 'NUL' `
         -NoNewWindow -Wait -PassThru

@@ -78,8 +78,9 @@ unwanted editions from the final image.
 
 `.github/workflows/verify-autoboot.yml` runs the full pipeline:
 
-1. **test** — parses all scripts, verifies DISM `/Export-Image` appends to an
-   existing WIM, and validates edition→index resolution.
+1. **test** — parses all scripts, verifies 7-Zip extraction through
+   PowerShell's native argument binder, confirms DISM `/Export-Image` appends
+   to an existing WIM, and validates edition→index resolution.
 2. **build** — on a Blacksmith Windows runner, downloads UUPs, runs the
    converter, slipstreams virtio, and verifies the ISO is autoboot-ready.
 3. **boot** — on a Blacksmith Linux KVM runner, boots the ISO in QEMU and waits

@@ -69,18 +69,40 @@ function Resolve-Wimlib {
         Invoke-WebRequest -Uri 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/7zr.exe' -OutFile $sevenZ -UseBasicParsing
     }
 
-    & $sevenZ 'e', $archive, 'bin\wimlib-imagex.exe', "-o$binDir", '-y' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Failed to extract wimlib-imagex.exe from converter archive (exit $LASTEXITCODE)." }
+    # Explicit array + splat: an inline comma list after a variable command
+    # (& $exe 'x', 'y') can collapse into one literal token in PowerShell 7.
+    #
+    # Extract the whole archive (not just the .exe) so any side-by-side DLL
+    # such as libwim-15.dll comes along with wimlib-imagex.exe.
+    $sevenZArgs = @('x', $archive, "-o$binDir", '-y')
+    & $sevenZ @sevenZArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract the converter archive (exit $LASTEXITCODE)." }
     Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Path -LiteralPath $wimlib)) { throw "wimlib-imagex.exe did not appear after extraction." }
-    return $wimlib
+
+    $found = if (Test-Path -LiteralPath $wimlib) {
+        $wimlib
+    }
+    else {
+        $hit = Get-ChildItem -LiteralPath $binDir -Recurse -Filter 'wimlib-imagex.exe' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($hit) { $hit.FullName } else { $null }
+    }
+    if (-not $found) { throw "wimlib-imagex.exe did not appear after extracting $archive." }
+    return $found
 }
 
-$wimlib = Resolve-Wimlib -Explicit $Wimlib -DownloadDir $WorkDir
 $dism = Join-Path $env:WINDIR 'System32\dism.exe'
 
+# Reset the work dir BEFORE resolving wimlib, because the bootstrap extracts
+# into it. Cleaning afterwards would delete the freshly downloaded tool.
 if (Test-Path -LiteralPath $WorkDir) { Remove-Item -LiteralPath $WorkDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+
+$wimlib = Resolve-Wimlib -Explicit $Wimlib -DownloadDir $WorkDir
+
+# Confirm the tool actually runs (catches a missing side-by-side DLL).
+& $wimlib '--version' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "wimlib-imagex.exe at '$wimlib' is not runnable (exit $LASTEXITCODE)." }
 
 $srcDir = Join-Path $WorkDir 'src'
 New-Item -ItemType Directory -Force -Path $srcDir | Out-Null

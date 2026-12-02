@@ -86,10 +86,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
-          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1') {
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1') {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
             Write-Host "$f parses OK"
           }
+
+      - name: 7-Zip extract argument binding
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Guards the PowerShell 7 native-command binder: an inline comma list
+          # (& 7z 'x', ...) collapses to one token instead of separate args.
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-7z-extract.ps1')
 
       - name: DISM /Export-Image append semantics
         shell: pwsh
