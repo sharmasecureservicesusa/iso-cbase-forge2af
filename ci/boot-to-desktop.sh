@@ -49,6 +49,14 @@ TASKBAR_DARKER=1        # require the strip to be darker than the whole frame
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*"; exit 1; }
 
+# ---- preflight: KVM -------------------------------------------------------
+if [ ! -e /dev/kvm ]; then
+  die "/dev/kvm is missing - this host has no nested virtualization, so a Windows install test cannot run"
+fi
+if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+  die "/dev/kvm is not writable by $(id -un) (perms: $(stat -c '%a %U:%G' /dev/kvm)); run 'sudo chmod 666 /dev/kvm' first"
+fi
+
 # ---- locate OVMF (prefer the 4M builds for modern Windows) -----------------
 OVMF_CODE=""; OVMF_VARS=""
 for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF_CODE.fd; do

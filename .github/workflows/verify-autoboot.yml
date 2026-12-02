@@ -196,6 +196,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils ovmf imagemagick socat
 
+      - name: Enable KVM access
+        run: |
+          # The runner user is not in the kvm group, so qemu fails with
+          # "Could not access KVM kernel module: Permission denied".
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+            ls -l /dev/kvm
+          else
+            echo "::warning::/dev/kvm is missing on this runner; QEMU will not be able to accelerate the guest"
+          fi
+
       - name: Resolve boot timeout
         shell: bash
         env:
