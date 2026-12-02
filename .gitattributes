@@ -1,0 +1,3 @@
+# Keep shell scripts LF even on Windows checkouts. A CRLF shell script fails
+# on the Linux boot-test runner with "$'\r': command not found".
+*.sh text eol=lf
