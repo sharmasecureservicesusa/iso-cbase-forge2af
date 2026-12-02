@@ -227,6 +227,13 @@ if (-not $WorkDir) {
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 Write-Host "Work dir: $WorkDir"
 
+# An empty file used as stdin for converter processes. Start-Process rejects
+# the 'NUL' device name in PowerShell 7 (it resolves it as a relative path),
+# and an empty file gives any read an immediate EOF instead of a blocking
+# interactive prompt.
+$emptyStdin = Join-Path $WorkDir 'empty-stdin.txt'
+Set-Content -LiteralPath $emptyStdin -Value '' -NoNewline
+
 # Convert a Windows path to the form a bash interpreter expects: /mnt/<drive>/...
 # for WSL, or /<drive>/... for Git for Windows (MSYS) bash.
 function ConvertTo-BashPath {
@@ -500,7 +507,7 @@ elseif ($convScript -match 'convert-UUP\.cmd$') {
     $convProc = Start-Process -FilePath 'cmd.exe' `
         -ArgumentList $convArgLine `
         -WorkingDirectory $convDir `
-        -RedirectStandardInput 'NUL' `
+        -RedirectStandardInput $emptyStdin `
         -NoNewWindow -Wait -PassThru
 }
 else {
@@ -515,7 +522,7 @@ else {
     $convProc = Start-Process -FilePath 'cmd.exe' `
         -ArgumentList $convArgLine `
         -WorkingDirectory $convDir `
-        -RedirectStandardInput 'NUL' `
+        -RedirectStandardInput $emptyStdin `
         -NoNewWindow -Wait -PassThru
 }
 
