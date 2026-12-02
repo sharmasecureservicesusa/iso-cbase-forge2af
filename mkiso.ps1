@@ -1090,8 +1090,10 @@ else {
     $bootData = "1#pEF,e,b$uefiBin"
 }
 
-$outParent = Split-Path -Parent (Resolve-Path -LiteralPath $OutputIso -ErrorAction SilentlyContinue 2>$null)
-if (-not $outParent) { $outParent = Split-Path -Parent $OutputIso }
+# Ensure the output directory exists. Split-Path on the literal path is enough:
+# resolving a path that does not exist yet yields $null, and piping that into
+# Split-Path fails with "cannot bind argument to parameter 'Path'".
+$outParent = Split-Path -Parent $OutputIso
 if ($outParent -and -not (Test-Path -LiteralPath $outParent)) {
     New-Item -ItemType Directory -Force -Path $outParent | Out-Null
 }
