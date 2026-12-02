@@ -1,0 +1,227 @@
+name: Verify ISO autoboots to desktop
+
+# Establishes whether the final ISO boots hands-off and lands on the desktop.
+#
+# Two stages, split across Blacksmith runner types on purpose:
+#   1. "build"  -> Blacksmith Windows runner. Builds the ISO with buildall.ps1
+#                  (DISM / ADK / oscdimg are Windows-only) or downloads a
+#                  prebuilt ISO, then runs a structural "autoboot readiness"
+#                  check (autounattend.xml + UEFI bootability) without a
+#                  hypervisor.
+#   2. "boot"   -> Blacksmith x64 Linux runner. Actually boots the ISO in
+#                  QEMU/KVM and waits for it to auto-install and reach the
+#                  desktop.
+#
+# The split exists because Blacksmith Windows runners do NOT support nested
+# virtualization (Linux containers are blocked and Windows containers run in
+# process-isolation mode), while nested virtualization / KVM IS supported on
+# Blacksmith x64 Linux runners.
+#
+# NOTE: a full from-scratch build downloads several GB of UUP files, runs the
+# native Windows UUP converter (convert-UUP.cmd + wimlib-imagex), slipstreams
+# virtio and rebuilds the image, so it is slow and needs plenty of disk space.
+# For routine boot validation prefer passing a prebuilt ISO via "iso_url".
+#
+# DISM is tuned for speed in CI: the build uses -WimCompression fast and
+# -SkipIntegrityCheck. The boot test hard-fails at its per-edition deadline
+# (Server Core 20 / Server Desktop 25 / Windows 11 30 minutes, or the
+# boot_timeout_minutes override) and reports the guest as "stuck" if AutoLogon
+# never reaches the desktop. GitHub Actions caps a job at 360 minutes (6h), so
+# keep any override well below that.
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: 'URL of a prebuilt ISO to test. Leave blank to build fresh from source.'
+        required: false
+        type: string
+      os:
+        description: 'Target Windows family to build when iso_url is blank.'
+        required: false
+        type: choice
+        options:
+          - windows-server
+          - windows-11
+        default: windows-server
+      edition:
+        description: 'Edition(s) to download (comma-separated).'
+        required: false
+        type: string
+        default: ''
+      install_edition:
+        description: 'Edition to install unattended (e.g. SERVERSTANDARD, ServerDatacenter, Enterprise). Blank = image index 1.'
+        required: false
+        type: string
+        default: ''
+      admin_password:
+        description: 'Administrator password for the built image (build mode only).'
+        required: false
+        type: string
+        default: 'Passw0rd!'
+      boot_timeout_minutes:
+        description: 'Boot-test deadline in minutes. Blank = auto (Server Core 20 / Server Desktop 25 / Windows 11 30).'
+        required: false
+        type: string
+        default: ''
+
+  # Nightly regression (uncomment to enable):
+  # schedule:
+  #   - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: PowerShell script syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1') {
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
+            Write-Host "$f parses OK"
+          }
+
+      - name: DISM /Export-Image append semantics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Self-bootstraps wimlib-imagex.exe from the upstream converter .7z if missing.
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-dism-multi-export.ps1')
+
+      - name: Install edition index resolution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-install-index-resolution.ps1')
+
+  build:
+    name: Build ISO (Blacksmith Windows)
+    needs: test
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Produce ISO
+        id: iso
+        shell: pwsh
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+          OS: ${{ inputs.os }}
+          EDITION: ${{ inputs.edition }}
+          INSTALL_EDITION: ${{ inputs.install_edition }}
+          ADMIN_PASSWORD: ${{ inputs.admin_password }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isoPath = Join-Path $env:RUNNER_TEMP 'final.iso'
+
+          if ($env:ISO_URL) {
+            Write-Host "Downloading prebuilt ISO from $env:ISO_URL"
+            Invoke-WebRequest -Uri $env:ISO_URL -OutFile $isoPath -UseBasicParsing
+          }
+          else {
+            Write-Host 'Building ISO with buildall.ps1'
+            $pw = ConvertTo-SecureString -String $env:ADMIN_PASSWORD -AsPlainText -Force
+            $search = if ($env:OS -eq 'windows-11') { 'Windows 11' } else { 'Windows Server' }
+            $installEdition = $env:INSTALL_EDITION
+            if (-not $installEdition -and $env:OS -eq 'windows-server') {
+              # Server index 1 is usually Core (no desktop). Default to Desktop Experience.
+              $installEdition = 'SERVERSTANDARD'
+            }
+            $bArgs = @{
+              OutputIso        = $isoPath
+              AdminPassword    = $pw
+              Search           = $search
+              WimCompression   = 'fast'
+              SkipIntegrityCheck = $true
+            }
+            if ($env:EDITION)    { $bArgs['Edition']        = ($env:EDITION -split ',') }
+            if ($installEdition) { $bArgs['InstallEdition'] = $installEdition }
+            & (Join-Path $env:GITHUB_WORKSPACE 'buildall.ps1') @bArgs
+          }
+
+          if (-not (Test-Path -LiteralPath $isoPath)) {
+            throw "ISO was not produced at $isoPath"
+          }
+          "iso_path=$isoPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Validate autoboot (structural)
+        shell: pwsh
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/verify-autoboot.ps1') -IsoPath '${{ steps.iso.outputs.iso_path }}'
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-iso
+          path: ${{ steps.iso.outputs.iso_path }}
+          retention-days: 3
+
+  boot:
+    name: Boot test to desktop (Blacksmith Linux KVM)
+    needs: build
+    runs-on: blacksmith-16vcpu-ubuntu-2604
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso
+          path: ${{ runner.temp }}/iso
+
+      - name: Install QEMU and tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf imagemagick socat
+
+      - name: Resolve boot timeout
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          EDITION: ${{ inputs.edition }}
+          BOOT_TIMEOUT_OVERRIDE: ${{ inputs.boot_timeout_minutes }}
+        run: |
+          if [ -n "$BOOT_TIMEOUT_OVERRIDE" ]; then
+            T="$BOOT_TIMEOUT_OVERRIDE"
+          else
+            T=25
+            case "$OS" in
+              windows-11) T=30 ;;
+            esac
+            case "$EDITION" in
+              *CORE*|*core*) T=20 ;;
+            esac
+          fi
+          echo "Resolved boot deadline: ${T} minutes"
+          echo "BOOT_TIMEOUT_MINUTES=$T" >> "$GITHUB_ENV"
+
+      - name: Boot ISO to desktop
+        shell: bash
+        run: |
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "Testing ISO: $ISO (deadline ${BOOT_TIMEOUT_MINUTES}m)"
+          bash ci/boot-to-desktop.sh "$ISO" "$RUNNER_TEMP/boottest"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-evidence
+          path: ${{ runner.temp }}/boottest/*.png
+          if-no-files-found: ignore
+          retention-days: 7

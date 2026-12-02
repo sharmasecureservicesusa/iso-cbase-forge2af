@@ -375,6 +375,7 @@ $downloadScript = {
 
     $final = Join-Path $Destination $Entry.Name
     $tmp   = "$final.part"
+    $originalPath = Join-Path $Destination (Join-Path 'Original' $Entry.Name)
 
     # Resume/skip handling: if the final file exists and the size (and hash,
     # unless skipped) match, treat it as done.
@@ -387,6 +388,25 @@ $downloadScript = {
             $hash = (Get-FileHash -LiteralPath $final -Algorithm SHA1).Hash
             if ($hash -ieq $Entry.Sha1) {
                 return [PSCustomObject]@{ Name = $Entry.Name; Status = 'Skipped'; Error = $null }
+            }
+        }
+        Remove-Item -LiteralPath $final -Force
+    }
+
+    # The native UUP converter (convert-UUP.cmd) moves most base .cab files
+    # into an Original\ subfolder. If a previous build left them there, move
+    # them back to the top level instead of re-downloading.
+    if (Test-Path -LiteralPath $originalPath) {
+        Write-Verbose "Recovering $($Entry.Name) from Original\ subfolder"
+        Move-Item -LiteralPath $originalPath -Destination $final -Force
+        $sizeOk = (Get-Item -LiteralPath $final).Length -eq $Entry.Size
+        if ($sizeOk) {
+            if ($SkipHashCheck) {
+                return [PSCustomObject]@{ Name = $Entry.Name; Status = 'Recovered'; Error = $null }
+            }
+            $hash = (Get-FileHash -LiteralPath $final -Algorithm SHA1).Hash
+            if ($hash -ieq $Entry.Sha1) {
+                return [PSCustomObject]@{ Name = $Entry.Name; Status = 'Recovered'; Error = $null }
             }
         }
         Remove-Item -LiteralPath $final -Force

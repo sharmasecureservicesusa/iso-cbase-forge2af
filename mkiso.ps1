@@ -1,4 +1,4 @@
-Requires -Version 5.1
+#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
@@ -69,6 +69,17 @@ Requires -Version 5.1
     One or more image indexes (from DISM /Get-ImageInfo) to include in the
     final install.wim. Omit to include every index.
 
+.PARAMETER InstallEdition
+    Edition to install unattended, matched against the install image's Name
+    (e.g. 'ServerStandard', 'ServerDatacenter', 'Enterprise'). Resolved to an
+    image index at build time and written into autounattend.xml as
+    /IMAGE/INDEX. Use this when the image contains more than one edition -
+    index 1 is often a Core edition with no desktop.
+
+.PARAMETER InstallIndex
+    Explicit image index to install unattended. Overrides -InstallEdition and
+    the default of index 1.
+
 .PARAMETER AdkPath
     Override the ADK root. Defaults to the standard location under
     'C:\Program Files (x86)\Windows Kits\10'.
@@ -82,6 +93,14 @@ Requires -Version 5.1
 
 .PARAMETER Label
     Volume label for the ISO. Defaults to 'WIN_SERVER_VIRTIO'. Max 32 chars.
+
+.PARAMETER WimCompression
+    DISM compression used when exporting install.esd -> install.wim. 'fast' is
+    much quicker than 'max' at the cost of a larger image. Defaults to 'max'.
+
+.PARAMETER SkipIntegrityCheck
+    Omit DISM /CheckIntegrity during export for a faster build. Only skip when
+    the source files are trusted.
 
 .PARAMETER Bios
     By default a UEFI-only ISO is produced: it boots straight into Setup with no
@@ -127,6 +146,10 @@ param(
 
     [int[]]$EditionIndex,
 
+    [string]$InstallEdition,
+
+    [int]$InstallIndex,
+
     [string]$AdkPath,
 
     [switch]$NoAdkInstall,
@@ -144,7 +167,12 @@ param(
     [switch]$KeepWork,
 
     [ValidateLength(1, 32)]
-    [string]$Label = 'WIN_SERVER_VIRTIO'
+    [string]$Label = 'WIN_SERVER_VIRTIO',
+
+    [ValidateSet('fast', 'max', 'none')]
+    [string]$WimCompression = 'max',
+
+    [switch]$SkipIntegrityCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -515,6 +543,110 @@ function Get-WimIndexes {
         ForEach-Object { [int]$_.Groups[1].Value }
 }
 
+# Parse DISM /Get-ImageInfo into a table of index -> name/description so the
+# unattended install can target a specific edition instead of blindly using
+# index 1 (which is frequently a Core edition with no desktop).
+function Get-ImageInfoTable {
+    param([string]$ImageFile)
+
+    $out = & $dism /Get-ImageInfo "/ImageFile:$ImageFile" /English | Out-String
+    $rows = New-Object System.Collections.Generic.List[object]
+    $cur  = $null
+
+    foreach ($line in ($out -split "`r?`n")) {
+        if ($line -match '^\s*Index\s*:\s*(\d+)\s*$') {
+            $cur = [PSCustomObject]@{
+                Index       = [int]$matches[1]
+                Name        = ''
+                Description = ''
+                DisplayName = ''
+            }
+            $rows.Add($cur)
+        }
+        elseif ($cur -and $line -match '^\s*Display Name\s*:\s*(.*?)\s*$') { $cur.DisplayName = $matches[1] }
+        elseif ($cur -and $line -match '^\s*Description\s*:\s*(.*?)\s*$') { $cur.Description  = $matches[1] }
+        elseif ($cur -and $line -match '^\s*Name\s*:\s*(.*?)\s*$')        { $cur.Name        = $matches[1] }
+    }
+    return $rows
+}
+
+function Format-ImageInfoTable {
+    param([object[]]$Rows)
+    Write-Host '  Index  Name' -ForegroundColor DarkGray
+    foreach ($r in $Rows) {
+        $label = if ($r.Name) { $r.Name } elseif ($r.DisplayName) { $r.DisplayName } else { $r.Description }
+        Write-Host ("  {0,-6} {1}" -f $r.Index, $label) -ForegroundColor DarkGray
+    }
+}
+
+# Resolve a requested edition (e.g. 'ServerStandard') to an image index.
+# Matching is token-aware so that 'ServerStandard' does not accidentally match
+# 'ServerStandardCore': the edition id has to be a whole word in the image
+# name/description.
+function Resolve-InstallIndex {
+    param(
+        [string]$ImageFile,
+        [string]$Edition,
+        [int[]]$AllowedIndexes
+    )
+
+    $rows = @(Get-ImageInfoTable -ImageFile $ImageFile)
+    if (-not $rows) {
+        throw "Could not read image info from $ImageFile."
+    }
+
+    Write-Host "Install image editions:" -ForegroundColor Cyan
+    Format-ImageInfoTable -Rows $rows
+
+    $candidates = @($rows)
+    if ($AllowedIndexes) {
+        $candidates = @($rows | Where-Object { $AllowedIndexes -contains $_.Index })
+    }
+    if (-not $candidates) {
+        throw "No image indexes available to install from $ImageFile."
+    }
+
+    $wanted = ($Edition -replace '[^0-9A-Za-z]', '').ToUpperInvariant()
+    if (-not $wanted) {
+        throw "InstallEdition '$Edition' normalises to an empty string."
+    }
+
+    # Whole-word match first: the edition id must appear as its own token.
+    $exact = @($candidates | Where-Object {
+        $text = "$($_.Name) $($_.DisplayName) $($_.Description)"
+        $tokens = $text -split '[^0-9A-Za-z]+' | Where-Object { $_ }
+        $tokens | Where-Object { ($_ -replace '[^0-9A-Za-z]', '').ToUpperInvariant() -eq $wanted }
+    })
+
+    if ($exact.Count -eq 1) { return $exact[0].Index }
+
+    if ($exact.Count -gt 1) {
+        throw ("Edition '{0}' matches more than one image index: {1}. Use -InstallIndex to pick one." -f `
+            $Edition, (($exact | ForEach-Object { $_.Index }) -join ', '))
+    }
+
+    # Fall back to a prefix match, but only when it is unambiguous.
+    $prefix = @($candidates | Where-Object {
+        $text = "$($_.Name) $($_.DisplayName) $($_.Description)"
+        $tokens = $text -split '[^0-9A-Za-z]+' | Where-Object { $_ }
+        $tokens | Where-Object {
+            $t = ($_ -replace '[^0-9A-Za-z]', '').ToUpperInvariant()
+            $t.StartsWith($wanted) -and $t -ne $wanted
+        }
+    })
+    if ($prefix.Count -eq 1) {
+        Write-Warning ("Edition '{0}' did not match exactly; using index {1} ('{2}')." -f `
+            $Edition, $prefix[0].Index, $prefix[0].Name)
+        return $prefix[0].Index
+    }
+    if ($prefix.Count -gt 1) {
+        throw ("Edition '{0}' ambiguously matches image indexes: {1}. Use -InstallIndex to pick one." -f `
+            $Edition, (($prefix | ForEach-Object { $_.Index }) -join ', '))
+    }
+
+    throw ("Edition '{0}' was not found in {1}. Available editions:" -f $Edition, $ImageFile)
+}
+
 # Build a minimal, hands-off answer file (autounattend.xml). It targets the first
 # index of the resulting install image, lays down a UEFI/GPT disk layout, accepts
 # the EULA, and skips OOBE prompts. $AdminPassword must be plaintext here.
@@ -662,6 +794,7 @@ Write-Host "=== Slipstreaming install image ===" -ForegroundColor Yellow
 
 $isEsd = ($installImage -like '*.esd')
 $targetWim = Join-Path $sourcesDir 'install.wim'
+$compressArg = "/Compress:$WimCompression"
 
 if ($isEsd) {
     $allIdx = Get-WimIndexes -ImageFile $installImage
@@ -676,14 +809,15 @@ if ($isEsd) {
     if (Test-Path -LiteralPath $targetWim) { Remove-Item -LiteralPath $targetWim -Force }
     foreach ($i in $indexes) {
         Write-Host (" - Exporting ESD index {0} -> install.wim" -f $i) -ForegroundColor Cyan
-        Invoke-Checked $dism @(
+        $exportArgs = @(
             '/Export-Image',
             "/SourceImageFile:$installImage",
             "/SourceIndex:$i",
             "/DestinationImageFile:$targetWim",
-            '/Compress:max',
-            '/CheckIntegrity'
+            $compressArg
         )
+        if (-not $SkipIntegrityCheck) { $exportArgs += '/CheckIntegrity' }
+        Invoke-Checked $dism $exportArgs
     }
     Remove-Item -LiteralPath $installImage -Force
     $installImage = $targetWim
@@ -699,14 +833,15 @@ elseif ($EditionIndex) {
     $tmpWim = Join-Path $sourcesDir 'install.filtered.wim'
     if (Test-Path -LiteralPath $tmpWim) { Remove-Item -LiteralPath $tmpWim -Force }
     foreach ($i in $EditionIndex) {
-        Invoke-Checked $dism @(
+        $exportArgs = @(
             '/Export-Image',
             "/SourceImageFile:$installImage",
             "/SourceIndex:$i",
             "/DestinationImageFile:$tmpWim",
-            '/Compress:max',
-            '/CheckIntegrity'
+            $compressArg
         )
+        if (-not $SkipIntegrityCheck) { $exportArgs += '/CheckIntegrity' }
+        Invoke-Checked $dism $exportArgs
     }
     Remove-Item -LiteralPath $installImage -Force
     Move-Item -LiteralPath $tmpWim -Destination $installImage -Force
@@ -729,10 +864,30 @@ if ($Unattend) {
     Copy-Item -LiteralPath $Unattend -Destination $autoUnattendPath -Force
 }
 else {
-    # After filtering/export the desired edition always lands as the first index
-    # in the resulting install image (see Step 7), so /IMAGE/INDEX = 1 targets
-    # it automatically.
+    # Work out which image index the unattended install should target.
+    #
+    # After any filtering/export the desired edition is not necessarily index
+    # 1: the UUP converter emits a multi-edition install.wim whose first
+    # index is often a *Core* edition (no desktop). Resolve the index by
+    # edition name when the caller asked for one, otherwise fall back to 1.
     $unattendIndex = 1
+    if ($InstallIndex) {
+        $unattendIndex = $InstallIndex
+        Write-Host "Using -InstallIndex $unattendIndex for the unattended install." -ForegroundColor Cyan
+    }
+    elseif ($InstallEdition) {
+        $unattendIndex = Resolve-InstallIndex -ImageFile $installImage -Edition $InstallEdition
+        Write-Host ("Resolved edition '{0}' to image index {1}." -f $InstallEdition, $unattendIndex) -ForegroundColor Green
+    }
+    else {
+        # No explicit choice: surface the edition table so the operator can
+        # see what index 1 actually is (a Core edition would fail a
+        # boot-to-desktop test).
+        Write-Host 'No -InstallEdition/-InstallIndex given; defaulting to image index 1.' -ForegroundColor Yellow
+        $rows = @(Get-ImageInfoTable -ImageFile $installImage)
+        Format-ImageInfoTable -Rows $rows
+    }
+
     $plainPw = if ($AdminPassword) {
         [System.Runtime.InteropServices.Marshal]::PtrToStringAuto(
             [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($AdminPassword))

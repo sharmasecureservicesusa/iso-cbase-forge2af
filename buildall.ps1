@@ -11,20 +11,18 @@
     converter:
 
       1. dluup.ps1  -> downloads every UUP file for the selected Windows
-                       Server build (parallel, via Start-ThreadJob) into
+                       build (parallel, via Start-ThreadJob) into
                        -UupDir, along with uupset.json.
       2. <UUP Dump converter> -> turns the UUP files into an installable
-                       image (an .iso or a staged 'sources' tree). This is the
-                       "Windows download script" package you get from
-                       uupdump.net for the SAME build/language/edition you
-                       requested in dluup. The downloaded UUP files are merged
-                       into the converter directory so it skips re-downloading.
+                       image (an .iso or a staged 'sources' tree). The
+                       default converter is the native Windows package
+                       (convert-UUP.cmd + wimlib-imagex) from uupdump.net.
       3. mkiso.ps1  -> reads that image, injects virtio-win drivers into
                        boot.wim and install.wim/esd, and rebuilds a bootable
                        ISO at -OutputIso.
 
     Only the UUP Dump converter is an external prerequisite. Point -ConverterDir
-    at an extracted package, or supply -ConverterUrl to fetch a .zip.
+    at an extracted package, or supply -ConverterUrl to fetch a .zip/.7z.
 
 .PARAMETER OutputIso
     Final ISO to produce (after virtio slipstreaming). Required.
@@ -34,26 +32,44 @@
     missing, dluup.ps1 is run to create it.
 
 .PARAMETER ConverterDir
-    Path to an extracted UUP Dump "Windows download script" package containing
-    uup_download_windows.cmd and its tools. The package must be for the same
-    build/language/edition requested in dluup. Either this or -ConverterUrl is
-    required.
+    Path to an extracted UUP Dump converter package containing convert-UUP.cmd
+    (the native Windows converter) and its bin/ folder. Either this or
+    -ConverterUrl is required unless the upstream default is acceptable.
 
 .PARAMETER ConverterUrl
-    URL of a .zip containing the UUP Dump Windows download script package, used
-    only when -ConverterDir is not supplied. Downloaded and extracted to the
-    work directory.
+    URL of a converter archive (.7z or .zip). When omitted, the default native
+    Windows package (uup-converter-wimlib-v129.7z) is downloaded from the
+    uupdump.net misc repository. .7z files require 7-Zip or the upstream 7zr.exe.
 
 .PARAMETER ConverterScript
     Converter entry-point script inside -ConverterDir. Defaults to 'auto', which
-    searches for either uup_download_windows.cmd (the Windows download script
-    package) or convert.sh (the multiplatform bash converter). Set an explicit
-    name to pin one.
+    prefers convert-UUP.cmd, then falls back to uup_download_windows.cmd or
+    convert.sh. Set an explicit name to pin one.
 
 .PARAMETER ConverterBash
     Path to a bash interpreter (bash.exe) used only when the resolved converter
     is convert.sh. Auto-detects WSL (C:\Windows\System32\bash.exe) or a bash.exe
     on PATH (Git for Windows).
+
+.PARAMETER ConverterUupMode
+    How the downloaded UUP files are exposed to convert-UUP.cmd:
+      copy  (default) - mirror the UUP dir into <ConverterDir>\UUPs. Safest for
+                        re-runs, but duplicates ~17 GiB of data.
+      move            - move the UUP dir into <ConverterDir>\UUPs. Fastest and
+                        saves disk, but the original -UupDir is consumed.
+      direct          - pass the -UupDir path directly. Fast and preserves the
+                        original dir, but the converter moves files around inside
+                        it (dluup.ps1 has been updated to resume from Original\).
+
+.PARAMETER ConverterAutoStart
+    Value written to ConvertConfig.ini AutoStart. 1 = AIO install.wim (default),
+    2 = AIO install.esd, 3 = single install.wim, 4 = single install.esd. The
+    mkiso.ps1 step expects an install.wim, so 1 or 3 are recommended.
+
+.PARAMETER ConverterBuildIso
+    By default the converter is told NOT to create an ISO (SkipISO=1) because
+    mkiso.ps1 rebuilds the media with virtio drivers and autounattend.xml. Pass
+    this switch to let the converter burn its own ISO as well.
 
 .PARAMETER Arch
     Passed to dluup.ps1. Architecture: amd64 (default), arm64, x86, all.
@@ -95,6 +111,13 @@
 .PARAMETER EditionIndex
     Passed to mkiso.ps1. Install image indexes to keep.
 
+.PARAMETER InstallEdition
+    Passed to mkiso.ps1. Edition to install unattended, matched by name
+    (e.g. 'ServerStandard'). Resolved to an image index at build time.
+
+.PARAMETER InstallIndex
+    Passed to mkiso.ps1. Explicit image index to install unattended.
+
 .PARAMETER AdkPath
     Passed to mkiso.ps1. ADK root override.
 
@@ -104,6 +127,13 @@
 .PARAMETER Label
     Passed to mkiso.ps1. ISO volume label.
 
+.PARAMETER WimCompression
+    Passed to mkiso.ps1. DISM compression for install.esd -> install.wim
+    export ('fast' is much faster than 'max'; larger image). Defaults to 'max'.
+
+.PARAMETER SkipIntegrityCheck
+    Passed to mkiso.ps1. Skip DISM /CheckIntegrity during export for speed.
+
 .PARAMETER WorkDir
     Scratch directory for all stages. Defaults to a temp folder.
 
@@ -111,12 +141,11 @@
     Keep the work directory after a successful run.
 
 .EXAMPLE
-    .\buildall.ps1 -OutputIso D:\WinServer-virtio.iso `
-        -ConverterDir 'C:\tools\uup-converter'
+    .\buildall.ps1 -OutputIso D:\WinServer-virtio.iso
 
     Downloads the newest Windows Server amd64/en-us UUP set (all editions),
-    converts it with the provided UUP Dump converter, slipstreams virtio, and
-    writes the final ISO.
+    converts it with the upstream native UUP Dump converter, slipstreams virtio,
+    and writes the final ISO.
 
 .EXAMPLE
     .\buildall.ps1 -OutputIso D:\out.iso -ConverterDir C:\uup-conv `
@@ -137,6 +166,14 @@ param(
     [string]$ConverterScript = 'auto',
     [string]$ConverterBash,
 
+    [ValidateSet('copy', 'move', 'direct')]
+    [string]$ConverterUupMode = 'copy',
+
+    [ValidateRange(1, 4)]
+    [int]$ConverterAutoStart = 1,
+
+    [switch]$ConverterBuildIso,
+
     [ValidateSet('amd64', 'arm64', 'x86', 'all')]
     [string]$Arch = 'amd64',
     [string]$Search = 'Windows Server',
@@ -155,10 +192,17 @@ param(
     [string]$VirtioSource = 'auto',
     [string]$VirtioFlavor = 'auto',
     [int[]]$EditionIndex,
+    [string]$InstallEdition,
+    [int]$InstallIndex,
     [string]$AdkPath,
     [switch]$NoAdkInstall,
     [ValidateLength(1, 32)]
     [string]$Label = 'WIN_SERVER_VIRTIO',
+
+    [ValidateSet('fast', 'max', 'none')]
+    [string]$WimCompression = 'max',
+
+    [switch]$SkipIntegrityCheck,
 
     [switch]$Bios,
     [string]$Unattend,
@@ -194,23 +238,120 @@ function ConvertTo-BashPath {
 }
 
 #-------------------------------------------------------------------------------
+# Converter helpers (shared by Step 2 and Step 3).
+#-------------------------------------------------------------------------------
+function Resolve-7zExe {
+    param([string]$DownloadDir)
+
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles} '7-Zip\7z.exe')
+        (Join-Path ${env:ProgramW6432} '7-Zip\7z.exe')
+        (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path -LiteralPath $c)) { return (Resolve-Path -LiteralPath $c).Path }
+    }
+
+    $cmd = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+
+    $zr = Join-Path $DownloadDir '7zr.exe'
+    Write-Host '7-Zip not found locally; downloading 7zr.exe from uupdump.net misc repo...' -ForegroundColor Cyan
+    Invoke-WebRequest -Uri 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/7zr.exe' -OutFile $zr -UseBasicParsing
+    return $zr
+}
+
+function Set-ConvertConfigValue {
+    param([string]$Path, [string]$Key, [string]$Value)
+
+    $lines = if (Test-Path -LiteralPath $Path) { @(Get-Content -LiteralPath $Path) } else { @() }
+    $hasSection = [bool]($lines | Where-Object { $_ -match '^\[convert-UUP\]' })
+    $updated    = $false
+
+    $newLines = foreach ($l in $lines) {
+        if ($l -match "^$([regex]::Escape($Key))\s*=") {
+            $updated = $true
+            "$Key=$Value"
+        }
+        else { $l }
+    }
+    if (-not $updated) {
+        if (-not $hasSection) { $newLines += '[convert-UUP]' }
+        $newLines += "$Key=$Value"
+    }
+
+    Set-Content -LiteralPath $Path -Value $newLines -Encoding ASCII
+}
+
+function Find-ConverterEntry {
+    param([string]$Root, [string]$Explicit)
+
+    if ($Explicit -and ($Explicit -ne 'auto')) {
+        $p = Join-Path $Root $Explicit
+        if (Test-Path -LiteralPath $p) { return $p }
+        throw "Converter script not found: $p. Verify -ConverterDir and -ConverterScript."
+    }
+
+    $candidates = @('convert-UUP.cmd', 'uup_download_windows.cmd', 'convert.sh')
+    foreach ($c in $candidates) {
+        $found = Get-ChildItem -LiteralPath $Root -Recurse -Filter $c -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    throw "Could not locate a converter entry point under $Root. Expected one of: $($candidates -join ', ')."
+}
+
+function Get-ConverterOutput {
+    param(
+        [string]$Root,
+        [switch]$BuildIso
+    )
+
+    # With SkipISO=1 the converter renames ISOFOLDER to a DVDISO-named directory.
+    # Look for any non-tool directory that contains a Windows Setup sources tree.
+    $skipNames = @('bin', 'Drivers', 'UUPs', 'temp', 'CanonicalUUP', 'Original', 'Metadata')
+    $staged = Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -notin $skipNames -and
+            ((Test-Path (Join-Path $_.FullName 'sources\install.wim')) -or
+             (Test-Path (Join-Path $_.FullName 'sources\install.esd')))
+        } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+
+    if ($staged) {
+        Write-Host "Found staged sources tree: $($staged.FullName)"
+        return $staged.FullName
+    }
+
+    if ($BuildIso) {
+        $iso = Get-ChildItem -LiteralPath $Root -Filter *.iso -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($iso) {
+            Write-Host "Found converter ISO: $($iso.FullName)"
+            return $iso.FullName
+        }
+    }
+
+    throw "Converter produced no staged sources tree or .iso under $Root."
+}
+
+#-------------------------------------------------------------------------------
 # Step 1 - obtain the UUP file set via dluup.ps1.
 #-------------------------------------------------------------------------------
 if (-not $UupDir) { $UupDir = Join-Path $WorkDir 'uup-files' }
 
-$dluupArgs = @(
-    '-OutputPath', $UupDir,
-    '-Arch', $Arch,
-    '-Search', $Search,
-    '-Language', $Language,
-    '-ApiBase', $ApiBase,
-    '-ThrottleLimit', $ThrottleLimit,
-    '-MaxRetries', $MaxRetries
-)
-if ($Edition)                   { $dluupArgs += @('-Edition', ($Edition -join ',')) }
-if ($IncludeCumulativeUpdates)  { $dluupArgs += '-IncludeCumulativeUpdates' }
-if ($SkipHashCheck)             { $dluupArgs += '-SkipHashCheck' }
-if ($DryRun)                    { $dluupArgs += '-DryRun' }
+$dluupArgs = @{
+    OutputPath     = $UupDir
+    Arch           = $Arch
+    Search         = $Search
+    Language       = $Language
+    ApiBase        = $ApiBase
+    ThrottleLimit  = $ThrottleLimit
+    MaxRetries     = $MaxRetries
+}
+if ($Edition)                   { $dluupArgs['Edition']                = $Edition -join ',' }
+if ($IncludeCumulativeUpdates)  { $dluupArgs['IncludeCumulativeUpdates'] = $true }
+if ($SkipHashCheck)             { $dluupArgs['SkipHashCheck']          = $true }
+if ($DryRun)                    { $dluupArgs['DryRun']                 = $true }
 
 Write-Host ''
 Write-Host '=== Step 1: downloading UUP files (dluup.ps1) ===' -ForegroundColor Yellow
@@ -223,63 +364,58 @@ if ($DryRun) {
 }
 
 #-------------------------------------------------------------------------------
-# Step 2 - resolve the UUP Dump converter (the tool that turns the UUP files
-# into an installable image). Download it on demand when no local copy is given.
+# Step 2 - resolve/obtain the UUP Dump converter.
 #-------------------------------------------------------------------------------
+$nativeDefaultUrl = 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/uup-converter-wimlib-v129.7z'
+
 if (-not $ConverterDir) {
     if (-not $ConverterUrl) {
-        # Default to the public, multiplatform UUP converter repository. Note:
-        # the per-build "Windows download script" package uupdump.net offers
-        # (which contains uup_download_windows.cmd) is generated on demand there
-        # and is the more native Windows option; supply -ConverterDir pointing at
-        # such a package, or set -ConverterUrl to its .zip, to use it.
-        $ConverterUrl = 'https://git.uupdump.net/uup-dump/converter/archive/master.zip'
-        Write-Host "No -ConverterDir/-ConverterUrl given; downloading default converter from $ConverterUrl" -ForegroundColor Cyan
+        $ConverterUrl = $nativeDefaultUrl
+        Write-Host "No -ConverterDir/-ConverterUrl given; downloading native UUP converter from $ConverterUrl" -ForegroundColor Cyan
     }
-    $convZip = Join-Path $WorkDir 'uup-converter.zip'
+
+    $ext = [System.IO.Path]::GetExtension($ConverterUrl)
+    if (-not $ext) { $ext = '.7z' }
+    $convArchive = Join-Path $WorkDir ("uup-converter{0}" -f $ext)
+
     Write-Host "Downloading converter package from $ConverterUrl ..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $ConverterUrl -OutFile $convZip -UseBasicParsing
+    Invoke-WebRequest -Uri $ConverterUrl -OutFile $convArchive -UseBasicParsing
+
     $ConverterDir = Join-Path $WorkDir 'uup-converter'
     New-Item -ItemType Directory -Force -Path $ConverterDir | Out-Null
-    Expand-Archive -LiteralPath $convZip -DestinationPath $ConverterDir -Force
-    Remove-Item -LiteralPath $convZip -Force
-    # Gitea archive downloads unpack into a single named subfolder; step in.
+
+    if ($convArchive -like '*.zip') {
+        Expand-Archive -LiteralPath $convArchive -DestinationPath $ConverterDir -Force
+    }
+    else {
+        $sevenZ = Resolve-7zExe -DownloadDir $WorkDir
+        & $sevenZ 'x', $convArchive, "-o$ConverterDir", '-y' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Extractor exited with code $LASTEXITCODE while unpacking $convArchive" }
+    }
+    Remove-Item -LiteralPath $convArchive -Force
+
+    # Gitea/GitHub archive downloads unpack into a single named subfolder; step in.
     $topItems = @(Get-ChildItem -LiteralPath $ConverterDir)
     if (($topItems.Count -eq 1) -and $topItems[0].PSIsContainer) {
         $ConverterDir = $topItems[0].FullName
     }
 }
 
-# Resolve the converter entry script. 'auto' searches for either the Windows
-# download script (uup_download_windows.cmd) or the multiplatform bash script
-# (convert.sh); -ConverterScript can pin an explicit name.
-if ($ConverterScript -and ($ConverterScript -ne 'auto')) {
-    $convScript = Join-Path $ConverterDir $ConverterScript
-    if (-not (Test-Path -LiteralPath $convScript)) {
-        throw "Converter script not found: $convScript. Verify -ConverterDir and -ConverterScript."
-    }
-}
-else {
-    $convScriptItem = @(Get-ChildItem -LiteralPath $ConverterDir -Recurse -Include @('uup_download_windows.cmd', 'convert.sh') -ErrorAction SilentlyContinue |
-        Select-Object -First 1)
-    if (-not $convScriptItem) {
-        throw "Could not locate uup_download_windows.cmd or convert.sh under $ConverterDir. Specify -ConverterScript or provide a full converter package via -ConverterDir."
-    }
-    $convScript = $convScriptItem[0].FullName
-}
-$convDir = Split-Path -Parent $convScript
+$convScript = Find-ConverterEntry -Root $ConverterDir -Explicit $ConverterScript
+$convDir    = Split-Path -Parent $convScript
 Write-Host "Converter entry: $convScript"
+Write-Host "Converter dir  : $convDir"
 
 #-------------------------------------------------------------------------------
-# Step 3 - run the UUP Dump converter (produces an .iso or a staged tree).
+# Step 3 - run the UUP Dump converter.
 #-------------------------------------------------------------------------------
 Write-Host ''
 Write-Host '=== Step 3: running UUP Dump converter ===' -ForegroundColor Yellow
+
+$uupStage = $UupDir
+
 if ($convScript -match 'convert\.sh$') {
-    # Multiplatform bash converter (convert.sh). Requires a bash interpreter on
-    # Windows: WSL (recommended - 'wsl --install' then 'apt install aria2
-    # cabextract wimtools chntpw genisoimage') or Git for Windows. The UUP files
-    # are passed by directory, so no merging is needed.
+    # Multiplatform bash converter. Requires a bash interpreter on Windows.
     $bashExe = $null
     if ($ConverterBash) {
         $bashExe = $ConverterBash
@@ -294,15 +430,61 @@ if ($convScript -match 'convert\.sh$') {
     }
     $isWsl  = $bashExe -match 'System32\\bash\.exe'
     $shArg  = ConvertTo-BashPath $convScript -Wsl:$isWsl
-    $uupArg = ConvertTo-BashPath $UupDir   -Wsl:$isWsl
+    $uupArg = ConvertTo-BashPath $uupStage   -Wsl:$isWsl
     $convProc = Start-Process -FilePath $bashExe `
         -ArgumentList @($shArg, 'wim', $uupArg) `
         -WorkingDirectory $convDir -Wait -PassThru -NoNewWindow
 }
+elseif ($convScript -match 'convert-UUP\.cmd$') {
+    # Native Windows converter (modern upstream package).
+    switch ($ConverterUupMode) {
+        'copy' {
+            $uupStage = Join-Path $convDir 'UUPs'
+            Write-Host '=== Step 3a: copying UUP files into converter UUPs folder ===' -ForegroundColor Yellow
+            Write-Host "From: $UupDir"
+            Write-Host "To  : $uupStage"
+            if (Test-Path -LiteralPath $uupStage) { Remove-Item -LiteralPath $uupStage -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $uupStage | Out-Null
+            & robocopy $UupDir $uupStage /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
+        }
+        'move' {
+            $uupStage = Join-Path $convDir 'UUPs'
+            Write-Host '=== Step 3a: moving UUP files into converter UUPs folder ===' -ForegroundColor Yellow
+            Write-Host "From: $UupDir"
+            Write-Host "To  : $uupStage"
+            if (Test-Path -LiteralPath $uupStage) { Remove-Item -LiteralPath $uupStage -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $uupStage | Out-Null
+            & robocopy $UupDir $uupStage /E /MOVE /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy move of UUP files failed (exit $LASTEXITCODE)." }
+        }
+        default {
+            Write-Host '=== Step 3a: using UUP files in place (direct mode) ===' -ForegroundColor Yellow
+            Write-Host "Path: $uupStage"
+        }
+    }
+
+    # Configure the converter for non-interactive operation.
+    # AutoExit=1 is required: otherwise convert-UUP.cmd prompts
+    # "Press 0 or q to exit" at the end and hangs the pipeline.
+    $convIni = Join-Path $convDir 'ConvertConfig.ini'
+    Set-ConvertConfigValue -Path $convIni -Key 'AutoStart' -Value $ConverterAutoStart
+    Set-ConvertConfigValue -Path $convIni -Key 'AutoExit'  -Value '1'
+    $skipIsoValue = if ($ConverterBuildIso) { '0' } else { '1' }
+    Set-ConvertConfigValue -Path $convIni -Key 'SkipISO'   -Value $skipIsoValue
+
+    Write-Host '=== Step 3b: running convert-UUP.cmd ===' -ForegroundColor Yellow
+    $convArgs = @('/c', $convScript)
+    if ($uupStage -ne $convDir) { $convArgs += $uupStage }
+
+    $convProc = Start-Process -FilePath 'cmd.exe' `
+        -ArgumentList $convArgs `
+        -WorkingDirectory $convDir `
+        -RedirectStandardInput 'NUL' `
+        -NoNewWindow -Wait -PassThru
+}
 else {
-    # Windows download script package (uup_download_windows.cmd). Fold the
-    # parallel-downloaded UUP files into the converter dir so it skips the
-    # download phase and goes straight to conversion.
+    # Legacy uup_download_windows.cmd path (rarely seen upstream now).
     Write-Host '=== Step 3a: merging UUP files into converter dir ===' -ForegroundColor Yellow
     Write-Host "From: $UupDir"
     Write-Host "To  : $convDir"
@@ -315,48 +497,43 @@ else {
         -RedirectStandardInput 'NUL' `
         -NoNewWindow -Wait -PassThru
 }
+
 if ($convProc.ExitCode -ne 0) {
     throw "UUP Dump converter exited with code $($convProc.ExitCode)."
 }
 
-# Locate converter output: prefer a produced .iso, else a staged sources tree.
-$convIso = Get-ChildItem -LiteralPath $ConverterDir -Filter *.iso -Recurse -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$convSource = $null
-if ($convIso) {
-    $convSource = $convIso.FullName
-}
-elseif (Test-Path -LiteralPath (Join-Path $ConverterDir 'sources\install.wim')) {
-    $convSource = $ConverterDir
-}
-elseif (Test-Path -LiteralPath (Join-Path $ConverterDir 'sources\install.esd')) {
-    $convSource = $ConverterDir
-}
-if (-not $convSource) {
-    throw "Converter produced no .iso or staged 'sources' tree under $ConverterDir."
-}
+#-------------------------------------------------------------------------------
+# Step 4 - locate the converter output.
+#-------------------------------------------------------------------------------
+Write-Host ''
+Write-Host '=== Step 4: locating converter output ===' -ForegroundColor Yellow
+$convSource = Get-ConverterOutput -Root $convDir -BuildIso:$ConverterBuildIso
 Write-Host "Converter output: $convSource"
 
 #-------------------------------------------------------------------------------
 # Step 5 - slipstream virtio and build the final ISO via mkiso.ps1.
 #-------------------------------------------------------------------------------
 Write-Host ''
-Write-Host '=== Step 4: slipstreaming virtio and building ISO (mkiso.ps1) ===' -ForegroundColor Yellow
-$mkArgs = @(
-    '-SourcePath', $convSource,
-    '-OutputIso', $OutputIso,
-    '-VirtioSource', $VirtioSource,
-    '-VirtioFlavor', $VirtioFlavor,
-    '-Label', $Label,
-    '-WorkDir', $WorkDir
-)
-if ($EditionIndex) { $mkArgs += @('-EditionIndex', $EditionIndex) }
-if ($AdkPath)      { $mkArgs += @('-AdkPath', $AdkPath) }
-if ($NoAdkInstall) { $mkArgs += '-NoAdkInstall' }
-if ($Bios)         { $mkArgs += '-Bios' }
-if ($Unattend)     { $mkArgs += @('-Unattend', $Unattend) }
-if ($AdminPassword) { $mkArgs += @('-AdminPassword', $AdminPassword) }
-if ($KeepWork)     { $mkArgs += '-KeepWork' }
+Write-Host '=== Step 5: slipstreaming virtio and building ISO (mkiso.ps1) ===' -ForegroundColor Yellow
+$mkArgs = @{
+    SourcePath    = $convSource
+    OutputIso     = $OutputIso
+    VirtioSource  = $VirtioSource
+    VirtioFlavor  = $VirtioFlavor
+    Label         = $Label
+    WorkDir       = $WorkDir
+}
+if ($EditionIndex)       { $mkArgs['EditionIndex']       = $EditionIndex }
+if ($InstallEdition)     { $mkArgs['InstallEdition']     = $InstallEdition }
+if ($InstallIndex)       { $mkArgs['InstallIndex']       = $InstallIndex }
+if ($AdkPath)            { $mkArgs['AdkPath']            = $AdkPath }
+if ($NoAdkInstall)       { $mkArgs['NoAdkInstall']       = $true }
+if ($Bios)               { $mkArgs['Bios']               = $true }
+if ($Unattend)           { $mkArgs['Unattend']           = $Unattend }
+if ($AdminPassword)      { $mkArgs['AdminPassword']      = $AdminPassword }
+if ($KeepWork)           { $mkArgs['KeepWork']           = $true }
+if ($WimCompression)     { $mkArgs['WimCompression']     = $WimCompression }
+if ($SkipIntegrityCheck) { $mkArgs['SkipIntegrityCheck'] = $true }
 
 & (Join-Path $scriptDir 'mkiso.ps1') @mkArgs
 
