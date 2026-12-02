@@ -51,6 +51,16 @@ collide with `SERVERSTANDARDCORE`.
 Or use `-InstallIndex` for an explicit index, or `-EditionIndex` to drop
 unwanted editions from the final image.
 
+## Product key (licensing)
+
+Windows Server 2025 and newer show an interactive "choose a licensing method"
+screen when Setup runs without a product key, which stalls any unattended
+install. The generated `autounattend.xml` therefore carries a Generic Volume
+License Key (Microsoft's published "KMS client setup key") matching the
+selected edition — it pins the edition family and skips the licensing screen,
+but does **not** activate Windows. Pass `-ProductKey` to use a real key
+instead.
+
 ## Command reference
 
 | Script | Purpose |

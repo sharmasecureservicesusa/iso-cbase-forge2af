@@ -121,6 +121,11 @@
 .PARAMETER InstallIndex
     Passed to mkiso.ps1. Explicit image index to install unattended.
 
+.PARAMETER ProductKey
+    Passed to mkiso.ps1. Setup product key for the built-in autounattend.xml.
+    When omitted, a Generic Volume License Key matching the installed edition is
+    used automatically (Server 2025+ needs a key to install unattended).
+
 .PARAMETER AdkPath
     Passed to mkiso.ps1. ADK root override.
 
@@ -203,6 +208,7 @@ param(
     [int[]]$EditionIndex,
     [string]$InstallEdition,
     [int]$InstallIndex,
+    [string]$ProductKey,
     [string]$AdkPath,
     [string]$OscdimgPath,
     [switch]$NoAdkInstall,
@@ -581,6 +587,7 @@ if ($VirtioUrl)          { $mkArgs['VirtioUrl']         = $VirtioUrl }
 if ($EditionIndex)       { $mkArgs['EditionIndex']       = $EditionIndex }
 if ($InstallEdition)     { $mkArgs['InstallEdition']     = $InstallEdition }
 if ($InstallIndex)       { $mkArgs['InstallIndex']       = $InstallIndex }
+if ($ProductKey)         { $mkArgs['ProductKey']         = $ProductKey }
 if ($AdkPath)            { $mkArgs['AdkPath']            = $AdkPath }
 $effectiveOscdimg = if ($OscdimgPath) { $OscdimgPath } else { $converterOscdimg }
 if ($effectiveOscdimg)   { $mkArgs['OscdimgPath']        = $effectiveOscdimg }

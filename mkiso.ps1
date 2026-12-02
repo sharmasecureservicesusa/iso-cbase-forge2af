@@ -162,6 +162,13 @@ param(
 
     [int]$InstallIndex,
 
+    # Setup product key baked into the built-in autounattend.xml. When omitted,
+    # a Generic Volume License Key (KMS client setup key) matching the installed
+    # image's edition is used automatically. Server 2025 and newer show an
+    # interactive "choose a licensing method" screen during unattended installs
+    # unless the answer file carries a product key, so this matters.
+    [string]$ProductKey,
+
     [string]$AdkPath,
 
     [string]$OscdimgPath,
@@ -811,14 +818,82 @@ function Resolve-InstallIndex {
         $Edition, (($preferred | ForEach-Object { $_.Row.Index }) -join ', '))
 }
 
+#------------------------------------------------------------------------------
+# Setup product keys.
+#------------------------------------------------------------------------------
+# Server 2025 and newer (including Server 2028 Insider builds) show an
+# interactive "choose a licensing method" screen when Setup runs without a
+# product key, which stalls any unattended install. Supplying a key skips it.
+# For volume-license images the Generic Volume License Keys ("KMS client setup
+# keys", published by Microsoft at learn.microsoft.com) do exactly that: they
+# pin the edition family (Standard / Datacenter / Azure Edition) and satisfy
+# licensing. They do NOT activate Windows - activation still needs a KMS host,
+# MAK or real key. Client images (Win10/11) don't have the licensing screen, but
+# a matching key keeps Setup fully deterministic there too.
+function Get-SetupKeyForImage {
+    param([string]$ImageName)
+
+    $u = if ($ImageName) { $ImageName.Trim().ToUpperInvariant() } else { '' }
+    if (-not $u) { return $null }
+
+    if ($u -match 'WINDOWS SERVER') {
+        # Older servers keep their own version keys; Server 2025+ (including
+        # 2028 / Insider builds) all use the Server 2025 set.
+        $standard  = 'TVRH6-WHNXV-R9WG3-9XRFY-MY832'   # Server 2025 Standard
+        $datacenter = 'D764K-2NDRG-47T6Q-P8T8W-YP6DF'   # Server 2025 Datacenter
+        $azure     = 'XGN3F-F394H-FD2MY-PP6FD-8MCRC'   # Server 2025 DC Azure Edition
+        if ($u -match '\b(2016|2019|2022)\b') {
+            switch ($matches[1]) {
+                '2016' { $standard = 'WC2BQ-8NRM3-FDDYY-2BFGV-KHKQY'; $datacenter = 'CB7KF-BWN84-R7R2Y-793K2-8XDDG' }
+                '2019' { $standard = 'N69G4-B89J2-4G8F4-WWYCC-J464C'; $datacenter = 'WMDGN-G9PQG-XVVXX-R3X43-63DFG' }
+                '2022' { $standard = 'VDYBN-27WPP-V4HQT-9VMD4-VMK7H'; $datacenter = 'WX4NM-KYWYW-QJJR4-XV3QB-6VM33'; $azure = 'NTBV8-9K7Q8-V27C6-M2BTV-KHMXV' }
+            }
+        }
+        # Order matters: 'Datacenter Azure Edition' also contains 'Datacenter'.
+        if ($u -match 'AZURE')     { return $azure }
+        if ($u -match 'DATACENTER') { return $datacenter }
+        if ($u -match 'STANDARD')   { return $standard }
+        return $null
+    }
+
+    # Client editions (Win10/11). More specific names first.
+    if ($u -match 'PRO EDUCATION')        { return '6TP4R-GNPTD-KYYHQ-7B7DP-J447Y' }
+    if ($u -match 'PRO FOR WORKSTATIONS') { return 'NRG8B-VKK3Q-CXVCJ-9G2XF-6Q84J' }
+    if ($u -match '\bPRO N\b')            { return 'MH37W-N47XK-V7XM9-C7227-GCQG9' }
+    if ($u -match 'EDUCATION N')           { return '2WH4N-8QGBV-H22JP-CT43Q-MDWWJ' }
+    if ($u -match 'ENTERPRISE N')         { return 'DPH2V-TTNVB-4X9Q3-TJR4H-KHJW4' }
+    if ($u -match 'EDUCATION')            { return 'NW6C2-QMPVW-D7KKK-3GKT6-VCFB2' }
+    if ($u -match 'ENTERPRISE')           { return 'NPPR9-FWDCX-D2C8J-H872K-2YT43' }
+    if ($u -match '\bPRO\b')              { return 'W269N-WFGWX-YVC9B-4J6C9-T83GX' }
+    return $null
+}
+
 # Build a minimal, hands-off answer file (autounattend.xml). It targets the first
 # index of the resulting install image, lays down a UEFI/GPT disk layout, accepts
 # the EULA, and skips OOBE prompts. $AdminPassword must be plaintext here.
+# $ProductKey (optional) is written to UserData/ProductKey so Server 2025+
+# unattended installs skip the interactive licensing-method screen.
 function New-AutounattendXml {
     param(
         [int]   $ImageIndex,
-        [string]$AdminPassword
+        [string]$AdminPassword,
+        [string]$ProductKey = ''
     )
+    $productKeyXml = if ($ProductKey) {
+        @"
+          <ProductKey>
+            <Key>$ProductKey</Key>
+            <WillShowUI>OnError</WillShowUI>
+          </ProductKey>
+"@
+    }
+    else {
+        @"
+          <ProductKey>
+            <WillShowUI>OnError</WillShowUI>
+          </ProductKey>
+"@
+    }
     @"
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
@@ -836,9 +911,7 @@ function New-AutounattendXml {
       <AcceptEula>true</AcceptEula>
       <UserData>
         <AcceptEula>true</AcceptEula>
-        <ProductKey>
-          <WillShowUI>OnError</WillShowUI>
-        </ProductKey>
+$productKeyXml
       </UserData>
       <DiskConfiguration>
         <Disk wcm:action="add">
@@ -1071,8 +1144,35 @@ else {
         Write-Warning "No -AdminPassword supplied; built-in autounattend.xml will use the default password 'Passw0rd!'."
         'Passw0rd!'
     }
+
+    # Resolve the setup product key. An explicit -ProductKey wins; otherwise a
+    # Generic Volume License Key matching the image's edition is used. Server
+    # 2025+ shows an interactive licensing-method screen without a key, which
+    # would stall any unattended install.
+    $setupKey = $ProductKey
+    if (-not $setupKey) {
+        $nameRows = @(Get-ImageInfoTable -ImageFile $installImage)
+        $nameRow = @($nameRows | Where-Object { $_.Index -eq $unattendIndex }) | Select-Object -First 1
+        $imgName = if ($nameRow) {
+            if ($nameRow.Name) { $nameRow.Name }
+            elseif ($nameRow.DisplayName) { $nameRow.DisplayName }
+            else { $nameRow.Description }
+        } else { '' }
+        $setupKey = Get-SetupKeyForImage -ImageName $imgName
+        if ($setupKey) {
+            Write-Host ("Setup product key: GVLK for '{0}' ({1}-...)" -f $imgName, $setupKey.Substring(0, 5)) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host ("No GVLK known for image '{0}'; generating autounattend.xml without a product key." -f $imgName) -ForegroundColor Yellow
+            Write-Warning "Server 2025+ images need a product key in the answer file or unattended Setup stops at the licensing screen."
+        }
+    }
+    else {
+        Write-Host 'Using the -ProductKey supplied on the command line.' -ForegroundColor Cyan
+    }
+
     Write-Host "Generating autounattend.xml (installs image index $unattendIndex, UEFI GPT)..." -ForegroundColor Cyan
-    $auXml = New-AutounattendXml -ImageIndex $unattendIndex -AdminPassword $plainPw
+    $auXml = New-AutounattendXml -ImageIndex $unattendIndex -AdminPassword $plainPw -ProductKey $setupKey
     Set-Content -LiteralPath $autoUnattendPath -Value $auXml -Encoding UTF8
 }
 

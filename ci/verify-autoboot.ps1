@@ -112,6 +112,18 @@ try {
         Assert ($markerText -match 'AUTOBOOT_OK') `
             "FirstLogonCommands writes the AUTOBOOT_OK marker (got: '$markerText')"
 
+        # Windows Server 2025 and newer show an interactive licensing-method
+        # screen during unattended installs unless the answer file carries a
+        # product key. Report it so a stalled boot test is easy to explain.
+        # (XPath is explicit because /IMAGE/INDEX also sits in a <Key> element.)
+        $keyNode = $xml.SelectSingleNode("//*[local-name()='UserData']/*[local-name()='ProductKey']/*[local-name()='Key']")
+        if ($null -ne $keyNode -and $keyNode.InnerText) {
+            Write-Host "  [PASS] Setup product key present (edition GVLK: $($keyNode.InnerText.Substring(0,5))...)" -ForegroundColor Green
+        }
+        else {
+            Write-Host '  [WARN] No product key in the answer file. Windows Server 2025+ unattended installs stop at the licensing screen without one.' -ForegroundColor Yellow
+        }
+
         # Informational OOBE checks (not hard failures).
         Write-Host '  [INFO] OOBE hands-off settings:' -ForegroundColor DarkGray
         foreach ($name in 'HideEULAPage', 'SkipMachineOOBE', 'SkipUserOOBE', 'HideOnlineAccountScreens') {

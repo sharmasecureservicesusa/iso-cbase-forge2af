@@ -72,14 +72,24 @@ cp -f "$OVMF_VARS" "$WORK/OVMF_VARS.fd"
 log "Creating ${DISK_GB}G virtio disk"
 qemu-img create -f qcow2 -o preallocation=metadata "$WORK/disk.qcow2" "${DISK_GB}G" >/dev/null
 
+# Boot order: DISK first, DVD second. On the first power-on the disk is empty,
+# so the firmware falls through to the DVD and Setup starts. After Setup's first
+# reboot the disk carries the Windows boot loader, so every later boot goes to
+# the disk and the install finishes. (With a DVD-first order and the no-prompt
+# EFI boot image the DVD would boot again after the first reboot and restart
+# Setup from scratch in an endless loop.) Explicit bootindex properties are
+# used because OVMF only reliably honours those, not the legacy -boot letters.
 log "Booting ISO (UEFI/KVM, ${VM_CPUS} vCPU, ${VM_RAM_MB} MB RAM)"
 qemu-system-x86_64 \
   -machine q35,accel=kvm \
   -cpu host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_reset,hv_frequencies,hv_reenlightenment,hv_tlbflush \
   -smp "$VM_CPUS",sockets=1,cores="$VM_CPUS",threads=1 -m "$VM_RAM_MB" \
-  -drive file="$WORK/disk.qcow2",if=virtio,format=qcow2,cache=writeback \
-  -drive file="$ISO",media=cdrom,readonly=on,cache=unsafe \
-  -boot d \
+  -blockdev driver=file,filename="$WORK/disk.qcow2",node-name=disk_file \
+  -blockdev driver=qcow2,file=disk_file,node-name=disk_img \
+  -device virtio-blk-pci,drive=disk_img,bootindex=0 \
+  -blockdev driver=file,filename="$ISO",node-name=iso_file,read-only=on \
+  -blockdev driver=raw,file=iso_file,node-name=iso_img,read-only=on \
+  -device ide-cd,drive=iso_img,bootindex=1 \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive if=pflash,format=raw,file="$WORK/OVMF_VARS.fd" \
   -netdev user,id=n0 \

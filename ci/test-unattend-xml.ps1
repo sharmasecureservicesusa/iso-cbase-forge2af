@@ -44,10 +44,13 @@ if ($errors.Count) {
 $defs = $ast.FindAll({
     param($n)
     $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -eq 'New-AutounattendXml'
+    ($n.Name -eq 'New-AutounattendXml' -or $n.Name -eq 'Get-SetupKeyForImage')
 }, $true)
-if (-not $defs) {
+if (-not ($defs | Where-Object { $_.Name -eq 'New-AutounattendXml' })) {
     throw "Function 'New-AutounattendXml' not found in $MkIsoPath - the test is out of date."
+}
+if (-not ($defs | Where-Object { $_.Name -eq 'Get-SetupKeyForImage' })) {
+    throw "Function 'Get-SetupKeyForImage' not found in $MkIsoPath - the test is out of date."
 }
 Invoke-Expression ($defs | ForEach-Object { $_.Extent.Text } | Out-String)
 
@@ -112,6 +115,46 @@ if ($doc) {
     $doc3 = [xml](New-AutounattendXml -ImageIndex 6 -AdminPassword 'x')
     $idx3 = $doc3.SelectSingleNode("//*[local-name()='MetaData']/*[local-name()='Value']")
     Assert ($idx3.InnerText -eq '6') 'install index follows the requested index'
+
+    # Without a key the answer file keeps the keyless shape (for client/older
+    # images): no ProductKey/Key element (the /IMAGE/INDEX MetaData has its own
+    # <Key>, so the XPath is explicit), WillShowUI still present.
+    $docNoKey = [xml](New-AutounattendXml -ImageIndex 2 -AdminPassword 'x')
+    $pkKey = $docNoKey.SelectSingleNode("//*[local-name()='UserData']/*[local-name()='ProductKey']/*[local-name()='Key']")
+    Assert ($null -eq $pkKey) 'no ProductKey/Key element when no product key is given'
+    Assert ($null -ne (Get-LocalNode -Doc $docNoKey -LocalName 'WillShowUI')) 'WillShowUI still present without a key'
+
+    # With a key the UserData/ProductKey/Key element carries it.
+    $docKey = [xml](New-AutounattendXml -ImageIndex 2 -AdminPassword 'x' -ProductKey 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE')
+    $keyNode = $docKey.SelectSingleNode("//*[local-name()='UserData']/*[local-name()='ProductKey']/*[local-name()='Key']")
+    Assert ($null -ne $keyNode -and $keyNode.InnerText -eq 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE') `
+        'product key is written to UserData/ProductKey/Key'
+    $userData = Get-LocalNode -Doc $docKey -LocalName 'UserData'
+    $pkParent = if ($keyNode) { $keyNode.ParentNode } else { $null }
+    Assert ($null -ne $pkParent -and $pkParent.LocalName -eq 'ProductKey' -and $pkParent.ParentNode -eq $userData) `
+        'Key sits inside UserData/ProductKey'
+}
+
+Write-Host '--- GVLK resolution (Get-SetupKeyForImage) ---'
+& {
+    $cases = @(
+        @{ Name = 'Windows Server 2028 Standard (Desktop Experience)'; Key = 'TVRH6-WHNXV-R9WG3-9XRFY-MY832' },
+        @{ Name = 'Windows Server 2025 Standard';                          Key = 'TVRH6-WHNXV-R9WG3-9XRFY-MY832' },
+        @{ Name = 'Windows Server 2022 Standard';                          Key = 'VDYBN-27WPP-V4HQT-9VMD4-VMK7H' },
+        @{ Name = 'Windows Server 2028 Datacenter (Desktop Experience)';  Key = 'D764K-2NDRG-47T6Q-P8T8W-YP6DF' },
+        @{ Name = 'Windows Server 2022 Datacenter';                       Key = 'WX4NM-KYWYW-QJJR4-XV3QB-6VM33' },
+        @{ Name = 'Windows Server 2028 Datacenter Azure Edition (Desktop Experience)'; Key = 'XGN3F-F394H-FD2MY-PP6FD-8MCRC' },
+        @{ Name = 'Windows 11 Pro';                                       Key = 'W269N-WFGWX-YVC9B-4J6C9-T83GX' },
+        @{ Name = 'Windows 11 Enterprise';                                Key = 'NPPR9-FWDCX-D2C8J-H872K-2YT43' },
+        @{ Name = 'Windows 11 Education';                                  Key = 'NW6C2-QMPVW-D7KKK-3GKT6-VCFB2' },
+        @{ Name = 'Something Unknown';                                    Key = $null }
+    )
+    foreach ($c in $cases) {
+        $got = Get-SetupKeyForImage -ImageName $c.Name
+        $label = if ($c.Key) { $c.Key.Substring(0, 5) } else { '(none)' }
+        $gotLabel = if ($got) { $got.Substring(0, 5) } else { '(none)' }
+        Assert ($got -eq $c.Key) "GVLK for '$($c.Name)' -> $label (got: $gotLabel)"
+    }
 }
 
 Write-Host ''

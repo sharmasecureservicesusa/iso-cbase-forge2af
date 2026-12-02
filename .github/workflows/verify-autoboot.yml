@@ -54,6 +54,11 @@ on:
         required: false
         type: string
         default: ''
+      product_key:
+        description: 'Setup product key for the answer file. Blank = auto GVLK matching the edition (recommended).'
+        required: false
+        type: string
+        default: ''
       admin_password:
         description: 'Administrator password for the built image (build mode only).'
         required: false
@@ -135,6 +140,7 @@ jobs:
           OS: ${{ inputs.os }}
           EDITION: ${{ inputs.edition }}
           INSTALL_EDITION: ${{ inputs.install_edition }}
+          PRODUCT_KEY: ${{ inputs.product_key }}
           ADMIN_PASSWORD: ${{ inputs.admin_password }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -162,6 +168,7 @@ jobs:
             }
             if ($env:EDITION)    { $bArgs['Edition']        = ($env:EDITION -split ',') }
             if ($installEdition) { $bArgs['InstallEdition'] = $installEdition }
+            if ($env:PRODUCT_KEY) { $bArgs['ProductKey']    = $env:PRODUCT_KEY }
             & (Join-Path $env:GITHUB_WORKSPACE 'buildall.ps1') @bArgs
           }
 
