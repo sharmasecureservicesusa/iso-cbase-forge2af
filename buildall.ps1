@@ -105,6 +105,9 @@
 .PARAMETER VirtioSource
     Passed to mkiso.ps1. 'auto' (default) downloads virtio-win.
 
+.PARAMETER VirtioUrl
+    Passed to mkiso.ps1. Override the virtio-win ISO URL used by 'auto'.
+
 .PARAMETER VirtioFlavor
     Passed to mkiso.ps1. virtio-win OS subfolder; 'auto' detects from build.
 
@@ -195,6 +198,7 @@ param(
     [switch]$DryRun,
 
     [string]$VirtioSource = 'auto',
+    [string]$VirtioUrl,
     [string]$VirtioFlavor = 'auto',
     [int[]]$EditionIndex,
     [string]$InstallEdition,
@@ -573,6 +577,7 @@ $mkArgs = @{
     Label         = $Label
     WorkDir       = $WorkDir
 }
+if ($VirtioUrl)          { $mkArgs['VirtioUrl']         = $VirtioUrl }
 if ($EditionIndex)       { $mkArgs['EditionIndex']       = $EditionIndex }
 if ($InstallEdition)     { $mkArgs['InstallEdition']     = $InstallEdition }
 if ($InstallIndex)       { $mkArgs['InstallIndex']       = $InstallIndex }

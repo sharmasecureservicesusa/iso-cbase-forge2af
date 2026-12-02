@@ -50,6 +50,10 @@
     and mounts it; or a path to an existing virtio-win.iso; or a path to a
     directory containing the extracted virtio-win drivers (NetKVM\, viostor\, ...).
 
+.PARAMETER VirtioUrl
+    Override the URL used when -VirtioSource is 'auto'. Useful if the
+    upstream mirror moves again.
+
 .PARAMETER NoAdkInstall
     By default, if oscdimg.exe (part of the ADK Deployment Tools) is missing,
     the script downloads and silently installs the Windows ADK automatically.
@@ -147,6 +151,8 @@ param(
     [string]$OutputIso,
 
     [string]$VirtioSource = 'auto',
+
+    [string]$VirtioUrl,
 
     [string]$VirtioFlavor = 'auto',
 
@@ -419,10 +425,45 @@ $virtioRoot = $null
 if ($VirtioSource -eq 'auto') {
     # 'auto' (the default) fetches the stable virtio-win ISO when no local
     # driver source was supplied ("if not available, download").
+    #
+    # The upstream group path is /groups/virt/ (not /groups/virtio-win/); the
+    # stable alias 301-redirects into archive-virtio. Both entries are tried and
+    # the payload is size-checked so an HTML error page can never be mistaken
+    # for an ISO (which surfaced later as "file or directory is corrupted").
     $virtioIso = Join-Path $WorkDir 'virtio-win.iso'
-    $url = 'https://fedorapeople.org/groups/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
-    Write-Host "Downloading virtio-win from $url ..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $url -OutFile $virtioIso -UseBasicParsing
+    $virtioUrls = if ($VirtioUrl) {
+        @($VirtioUrl)
+    }
+    else {
+        @(
+            'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
+            'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso'
+        )
+    }
+
+    # A real virtio-win ISO is several hundred MB; anything small is an error page.
+    $minVirtioBytes = 50MB
+    $downloaded     = $false
+    foreach ($url in $virtioUrls) {
+        try {
+            Write-Host "Downloading virtio-win from $url ..." -ForegroundColor Cyan
+            if (Test-Path -LiteralPath $virtioIso) { Remove-Item -LiteralPath $virtioIso -Force }
+            Invoke-WebRequest -Uri $url -OutFile $virtioIso -UseBasicParsing -MaximumRedirection 10
+            $len = (Get-Item -LiteralPath $virtioIso).Length
+            if ($len -lt $minVirtioBytes) {
+                throw ("downloaded only {0:N1} KiB - that is an error page, not an ISO" -f ($len / 1KB))
+            }
+            Write-Host ("virtio-win ISO : {0:N1} MiB" -f ($len / 1MB)) -ForegroundColor Green
+            $downloaded = $true
+            break
+        }
+        catch {
+            Write-Warning "Could not use $url : $($_.Exception.Message)"
+        }
+    }
+    if (-not $downloaded) {
+        throw "Could not download virtio-win from any known URL. Pass -VirtioSource <iso-or-dir> or -VirtioUrl <url>."
+    }
     $VirtioSource = $virtioIso
 }
 

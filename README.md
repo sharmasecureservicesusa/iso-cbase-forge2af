@@ -5,7 +5,7 @@ End-to-end Windows ISO factory:
 1. Download UUP files for a Windows build from [UUP Dump](https://uupdump.net).
 2. Convert them to an installable `install.wim`/`boot.wim` with the native
    Windows UUP converter.
-3. Slipstream [virtio-win](https://fedorapeople.org/groups/virtio-win/direct-downloads/)
+3. Slipstream [virtio-win](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/)
    drivers into both boot and install images.
 4. Rebuild a bootable UEFI ISO with an `autounattend.xml` that wipes disk 0,
    installs the chosen edition, and auto-logs on as Administrator.
@@ -70,6 +70,10 @@ unwanted editions from the final image.
 - `-ConverterAutoStart 1|2|3|4` — converter mode. Default `1` = AIO `install.wim`.
 - `-VirtioSource <path>` — use a local virtio-win ISO/directory instead of
   downloading.
+- `-VirtioUrl <url>` — override the virtio-win ISO URL used by `-VirtioSource auto`
+  (the upstream mirror has moved before).
+- `-OscdimgPath <path>` — use a specific `oscdimg.exe` instead of letting
+  `mkiso.ps1` find it via the ADK.
 - `-WimCompression fast|max|none` — default `max`.
 - `-SkipIntegrityCheck` — faster builds in CI.
 - `-KeepWork` — preserve the scratch directory for debugging.
