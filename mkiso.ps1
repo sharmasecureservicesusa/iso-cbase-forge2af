@@ -84,6 +84,12 @@
     Override the ADK root. Defaults to the standard location under
     'C:\Program Files (x86)\Windows Kits\10'.
 
+.PARAMETER OscdimgPath
+    Explicit path to oscdimg.exe. When supplied it is used as-is and the ADK
+    is never downloaded or installed. buildall.ps1 passes the copy that ships
+    inside the UUP converter package (bin\oscdimg.exe), which removes the ADK
+    requirement entirely.
+
 .PARAMETER WorkDir
     Scratch directory. Defaults to a temp folder under $env:TEMP.
 
@@ -152,6 +158,8 @@ param(
 
     [string]$AdkPath,
 
+    [string]$OscdimgPath,
+
     [switch]$NoAdkInstall,
 
     [switch]$Bios,
@@ -218,10 +226,20 @@ function Install-WindowsAdk {
     Invoke-WebRequest -Uri $adkUrl -OutFile $adkSetup -UseBasicParsing
 
     Write-Host "Installing Windows ADK Deployment Tools (this can take several minutes)..." -ForegroundColor Cyan
+    # Build one quoted command line: Start-Process -ArgumentList given an array
+    # joins elements with bare spaces, which splits an install path containing
+    # spaces and makes the installer fail immediately.
+    $adkArgLine = @(
+        '/quiet',
+        '/norestart',
+        '/installpath', ('"' + $InstallPath + '"'),
+        '/features', 'OptionId.DeploymentTools'
+    ) -join ' '
     $proc = Start-Process -FilePath $adkSetup `
-        -ArgumentList @('/quiet', '/installpath', $InstallPath, '/features', 'OptionId.DeploymentTools') `
+        -ArgumentList $adkArgLine `
         -Wait -PassThru
-    if ($proc.ExitCode -ne 0) {
+    # 0 = success, 3010 = success but reboot requested.
+    if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         throw "Windows ADK setup exited with code $($proc.ExitCode)."
     }
     Remove-Item -LiteralPath $adkSetup -Force -ErrorAction SilentlyContinue
@@ -246,7 +264,17 @@ $oscdimgCandidates = foreach ($r in $adkRoots) {
     Join-Path $r 'Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
     Join-Path $r 'Assessment and Deployment Kit\Deployment Tools\x86\Oscdimg\oscdimg.exe'
 }
-$oscdimg = Resolve-Tool -Name 'oscdimg.exe' -Candidates $oscdimgCandidates
+
+if ($OscdimgPath) {
+    if (-not (Test-Path -LiteralPath $OscdimgPath)) {
+        throw "-OscdimgPath '$OscdimgPath' does not exist."
+    }
+    $oscdimg = (Resolve-Path -LiteralPath $OscdimgPath).Path
+    Write-Host "oscdimg supplied: $oscdimg"
+}
+else {
+    $oscdimg = Resolve-Tool -Name 'oscdimg.exe' -Candidates $oscdimgCandidates
+}
 
 #------------------------------------------------------------------------------
 # Optional: list the install image indexes (-ListEditions) and exit. This only

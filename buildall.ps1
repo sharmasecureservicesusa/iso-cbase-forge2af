@@ -121,6 +121,11 @@
 .PARAMETER AdkPath
     Passed to mkiso.ps1. ADK root override.
 
+.PARAMETER OscdimgPath
+    Passed to mkiso.ps1. Explicit oscdimg.exe to use. When omitted, the copy
+    bundled with the UUP converter package is used if present, so the ADK is
+    not required.
+
 .PARAMETER NoAdkInstall
     Passed to mkiso.ps1. Disable automatic ADK install.
 
@@ -195,6 +200,7 @@ param(
     [string]$InstallEdition,
     [int]$InstallIndex,
     [string]$AdkPath,
+    [string]$OscdimgPath,
     [switch]$NoAdkInstall,
     [ValidateLength(1, 32)]
     [string]$Label = 'WIN_SERVER_VIRTIO',
@@ -428,6 +434,22 @@ $convDir    = Split-Path -Parent $convScript
 Write-Host "Converter entry: $convScript"
 Write-Host "Converter dir  : $convDir"
 
+# The wimlib converter package ships its own oscdimg.exe (in bin\). Reusing it
+# means mkiso.ps1 does not need the Windows ADK at all - which matters on CI
+# runners where the ADK is absent and its installer is unreliable.
+$converterOscdimg = $null
+foreach ($root in @($convDir, $ConverterDir) | Select-Object -Unique) {
+    $hit = Get-ChildItem -LiteralPath $root -Recurse -Filter 'oscdimg.exe' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($hit) { $converterOscdimg = $hit.FullName; break }
+}
+if ($converterOscdimg) {
+    Write-Host "oscdimg        : $converterOscdimg (from converter package)" -ForegroundColor Cyan
+}
+else {
+    Write-Host 'oscdimg        : not bundled with the converter; mkiso.ps1 will look for the ADK.' -ForegroundColor Yellow
+}
+
 #-------------------------------------------------------------------------------
 # Step 3 - run the UUP Dump converter.
 #-------------------------------------------------------------------------------
@@ -555,6 +577,8 @@ if ($EditionIndex)       { $mkArgs['EditionIndex']       = $EditionIndex }
 if ($InstallEdition)     { $mkArgs['InstallEdition']     = $InstallEdition }
 if ($InstallIndex)       { $mkArgs['InstallIndex']       = $InstallIndex }
 if ($AdkPath)            { $mkArgs['AdkPath']            = $AdkPath }
+$effectiveOscdimg = if ($OscdimgPath) { $OscdimgPath } else { $converterOscdimg }
+if ($effectiveOscdimg)   { $mkArgs['OscdimgPath']        = $effectiveOscdimg }
 if ($NoAdkInstall)       { $mkArgs['NoAdkInstall']       = $true }
 if ($Bios)               { $mkArgs['Bios']               = $true }
 if ($Unattend)           { $mkArgs['Unattend']           = $Unattend }
