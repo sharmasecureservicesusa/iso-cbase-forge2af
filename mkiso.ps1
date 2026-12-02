@@ -362,10 +362,13 @@ Write-Host "Work dir : $WorkDir"
 $diskImagesToDismount = New-Object System.Collections.Generic.List[string]
 $mountedForCleanup    = $null
 
+# NOTE: do not name the second parameter '$Args' - that is a PowerShell
+# automatic variable, and using it as a parameter name breaks binding (the
+# tool is then invoked with no arguments at all).
 function Invoke-Checked {
-    param([string]$Exe, [string[]]$Args)
-    Write-Host ("> {0} {1}" -f (Split-Path -Leaf $Exe), ($Args -join ' ')) -ForegroundColor DarkGray
-    & $Exe @Args
+    param([string]$Exe, [string[]]$ArgumentList)
+    Write-Host ("> {0} {1}" -f (Split-Path -Leaf $Exe), ($ArgumentList -join ' ')) -ForegroundColor DarkGray
+    & $Exe @ArgumentList
     if ($LASTEXITCODE -ne 0) {
         throw "$Exe failed with exit code $LASTEXITCODE"
     }
@@ -689,10 +692,41 @@ function Format-ImageInfoTable {
     }
 }
 
-# Resolve a requested edition (e.g. 'ServerStandard') to an image index.
-# Matching is token-aware so that 'ServerStandard' does not accidentally match
-# 'ServerStandardCore': the edition id has to be a whole word in the image
-# name/description.
+# Does $Request equal the concatenation of a subsequence of $Tokens?
+# This lets 'SERVERSTANDARD' (one token as typed) match an image named
+# 'Windows Server 2028 Standard' (where SERVER and STANDARD are separate
+# tokens, with a build number in between).
+function Test-EditionSubsequence {
+    param([string]$Request, [string[]]$Tokens)
+
+    $reachable = New-Object 'System.Collections.Generic.HashSet[int]'
+    [void]$reachable.Add(0)
+    foreach ($t in $Tokens) {
+        $tu = $t.ToUpperInvariant()
+        if (-not $tu) { continue }
+        foreach ($p in @($reachable)) {
+            if (($p + $tu.Length) -le $Request.Length -and
+                $Request.Substring($p, $tu.Length) -ceq $tu) {
+                [void]$reachable.Add($p + $tu.Length)
+            }
+        }
+    }
+    return $reachable.Contains($Request.Length)
+}
+
+function Get-EditionTokens {
+    param([string]$Text)
+    @($Text -split '[^0-9A-Za-z]+' | Where-Object { $_ })
+}
+
+# Resolve a requested edition (e.g. 'ServerStandard', 'Enterprise') to an image
+# index. Matching is order-aware and tolerant of the way UUP converter images
+# name editions ('Windows Server 2028 Standard (Desktop Experience)'):
+#
+#  * A trailing 'CORE' in the request selects a Core image; without it the
+#    Desktop Experience image is preferred, since that is what reaches a desktop.
+#  * Whole-word token matching is tried first (older images such as
+#    'ServerStandardCore'), then subsequence concatenation (newer images).
 function Resolve-InstallIndex {
     param(
         [string]$ImageFile,
@@ -721,40 +755,60 @@ function Resolve-InstallIndex {
         throw "InstallEdition '$Edition' normalises to an empty string."
     }
 
-    # Whole-word match first: the edition id must appear as its own token.
-    $exact = @($candidates | Where-Object {
-        $text = "$($_.Name) $($_.DisplayName) $($_.Description)"
-        $tokens = $text -split '[^0-9A-Za-z]+' | Where-Object { $_ }
-        $tokens | Where-Object { ($_ -replace '[^0-9A-Za-z]', '').ToUpperInvariant() -eq $wanted }
-    })
+    # A trailing CORE selects the Core image; otherwise Desktop Experience wins.
+    $wantCore = $wanted.EndsWith('CORE')
+    $request  = if ($wantCore) { $wanted.Substring(0, $wanted.Length - 4) } else { $wanted }
+    if (-not $request) { $request = $wanted }
 
-    if ($exact.Count -eq 1) { return $exact[0].Index }
+    $scored = foreach ($r in $candidates) {
+        $text   = "$($r.Name) $($r.DisplayName) $($r.Description)"
+        $squash = ($text -replace '[^0-9A-Za-z]', '').ToUpperInvariant()
+        $tokens = Get-EditionTokens -Text $text
+        $isCore = $text -match '(?i)core'
+        $isDexp = $text -match '(?i)desktop experience'
 
-    if ($exact.Count -gt 1) {
-        throw ("Edition '{0}' matches more than one image index: {1}. Use -InstallIndex to pick one." -f `
-            $Edition, (($exact | ForEach-Object { $_.Index }) -join ', '))
-    }
+        $isMatch =
+            (Test-EditionSubsequence -Request $request -Tokens $tokens) -or
+            ($request -and $squash.Contains($request))
 
-    # Fall back to a prefix match, but only when it is unambiguous.
-    $prefix = @($candidates | Where-Object {
-        $text = "$($_.Name) $($_.DisplayName) $($_.Description)"
-        $tokens = $text -split '[^0-9A-Za-z]+' | Where-Object { $_ }
-        $tokens | Where-Object {
-            $t = ($_ -replace '[^0-9A-Za-z]', '').ToUpperInvariant()
-            $t.StartsWith($wanted) -and $t -ne $wanted
+        if ($isMatch) {
+            [PSCustomObject]@{
+                Row      = $r
+                IsCore   = $isCore
+                IsDexp   = $isDexp
+                Squashed = $squash.Length
+            }
         }
-    })
-    if ($prefix.Count -eq 1) {
-        Write-Warning ("Edition '{0}' did not match exactly; using index {1} ('{2}')." -f `
-            $Edition, $prefix[0].Index, $prefix[0].Name)
-        return $prefix[0].Index
     }
-    if ($prefix.Count -gt 1) {
-        throw ("Edition '{0}' ambiguously matches image indexes: {1}. Use -InstallIndex to pick one." -f `
-            $Edition, (($prefix | ForEach-Object { $_.Index }) -join ', '))
+    $scored = @($scored)
+
+    if ($scored.Count -eq 0) {
+        throw ("Edition '{0}' was not found in {1}. Pick an index from the table above with -InstallIndex." -f `
+            $Edition, $ImageFile)
+    }
+    if ($scored.Count -eq 1) { return $scored[0].Row.Index }
+
+    # Prefer the variant the caller implied (Core vs Desktop Experience).
+    if ($wantCore) {
+        $preferred = @($scored | Where-Object { $_.IsCore })
+        if (-not $preferred) { $preferred = @($scored | Where-Object { -not $_.IsDexp }) }
+    }
+    else {
+        $preferred = @($scored | Where-Object { $_.IsDexp })
+        if (-not $preferred) { $preferred = @($scored | Where-Object { -not $_.IsCore }) }
+    }
+    if ($preferred.Count -eq 1) { return $preferred[0].Row.Index }
+
+    # Then the closest name length (fewest extra words).
+    if ($preferred.Count -gt 1) {
+        $bestLen = ($preferred | Measure-Object -Property Squashed -Minimum).Minimum
+        $closest = @($preferred | Where-Object { $_.Squashed -eq $bestLen })
+        if ($closest.Count -eq 1) { return $closest[0].Row.Index }
+        $preferred = $closest
     }
 
-    throw ("Edition '{0}' was not found in {1}. Available editions:" -f $Edition, $ImageFile)
+    throw ("Edition '{0}' matches more than one image index: {1}. Use -InstallIndex to pick one." -f `
+        $Edition, (($preferred | ForEach-Object { $_.Row.Index }) -join ', '))
 }
 
 # Build a minimal, hands-off answer file (autounattend.xml). It targets the first
