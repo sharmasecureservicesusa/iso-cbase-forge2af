@@ -12,6 +12,9 @@ name: Verify ISO autoboots to desktop
 #                  QEMU/KVM and waits for it to auto-install and reach the
 #                  desktop.
 #
+# A third, opt-in stage (the "s4" input) publishes the boot-validated ISO to
+# MEGA S4 object storage as a private object (see ci/publish-s4.sh).
+#
 # The split exists because Blacksmith Windows runners do NOT support nested
 # virtualization (Linux containers are blocked and Windows containers run in
 # process-isolation mode), while nested virtualization / KVM IS supported on
@@ -69,6 +72,16 @@ on:
         required: false
         type: string
         default: ''
+      s4:
+        description: 'After the boot test passes, upload the validated ISO to MEGA S4 (private object).'
+        required: false
+        type: boolean
+        default: false
+      s4_endpoint:
+        description: 'MEGA S4 endpoint (e.g. https://s3.eu-amsterdam-1.megas4.com). Blank = use the S4_ENDPOINT secret.'
+        required: false
+        type: string
+        default: ''
 
   # Nightly regression (uncomment to enable):
   # schedule:
@@ -91,7 +104,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
-          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1') {
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1','ci/test-publish-s4.ps1') {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
             Write-Host "$f parses OK"
           }
@@ -122,6 +135,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-unattend-xml.ps1')
+
+      - name: MEGA S4 publish script checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-publish-s4.ps1')
 
   build:
     name: Build ISO (Blacksmith Windows)
@@ -260,3 +279,80 @@ jobs:
           path: ${{ runner.temp }}/boottest/*.png
           if-no-files-found: ignore
           retention-days: 7
+
+  # Optional third stage: ship the boot-validated ISO to MEGA S4 as a private
+  # object. Requires the S4_ACCESS_KEY / S4_SECRET_KEY / S4_BUCKET secrets and
+  # an endpoint from the S4_ENDPOINT secret or the s4_endpoint input. Opt in
+  # with the "s4" input because a 7-8 GB upload eats GitHub Actions network
+  # egress; skip it for routine validation runs.
+  publish-s4:
+    name: Publish ISO to MEGA S4
+    needs: [build, boot]
+    if: inputs.s4
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+      S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+      S4_BUCKET: ${{ secrets.S4_BUCKET }}
+      S4_ENDPOINT: ${{ secrets.S4_ENDPOINT || inputs.s4_endpoint }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download validated ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso
+          path: ${{ runner.temp }}/iso
+
+      - name: Prepare object key and metadata
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          EDITION: ${{ inputs.edition }}
+          INSTALL_EDITION: ${{ inputs.install_edition }}
+        run: |
+          set -euo pipefail
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
+
+          # One folder per run; nothing is ever overwritten.
+          S4_KEY="winuup/${OS}/$GITHUB_RUN_ID/final.iso"
+          SIZE_BYTES="$(stat -c %s "$ISO")"
+          SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
+          echo "sha256: $SHA256"
+
+          METADATA_JSON="$RUNNER_TEMP/metadata.json"
+          jq -n \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF_NAME" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg os "$OS" \
+            --arg edition "$EDITION" \
+            --arg install_edition "$INSTALL_EDITION" \
+            --arg object_key "$S4_KEY" \
+            --arg sha256 "$SHA256" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size_bytes "$SIZE_BYTES" \
+            '{created_at: $created_at, run_id: $run_id, run_url: $run_url,
+              repo: $repo, sha: $sha, ref: $ref, actor: $actor,
+              os: $os, edition: $edition, install_edition: $install_edition,
+              object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
+              validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)"}' \
+            > "$METADATA_JSON"
+          cat "$METADATA_JSON"
+
+          {
+            echo "S4_KEY=$S4_KEY"
+            echo "ISO_FILE=$ISO"
+            echo "METADATA_JSON=$METADATA_JSON"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish ISO + metadata to MEGA S4
+        shell: bash
+        run: bash ci/publish-s4.sh
