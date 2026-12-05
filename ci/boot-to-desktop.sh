@@ -151,35 +151,17 @@ qemu-system-x86_64 \
 for _ in $(seq 1 30); do [ -S "$WORK/mon.sock" ] && break; sleep 1; done
 [ -S "$WORK/mon.sock" ] || die "QEMU monitor socket did not appear"
 
-# The mkiso step builds with efisys_noprompt.bin (no "press any key to boot from
-# CD/DVD" prompt), so normally no keypress is needed at all; it only falls back
-# to efisys.bin - which does prompt - when noprompt is unavailable. Keep a brief
-# nudge to cover that fallback, but keep it inside the first ~10s: once Windows
-# Setup paints its "Installing" screen the Cancel button holds keyboard focus,
-# and an Enter arriving then opens a modal "Are you sure you want to quit?"
-# dialog that silently stalls the whole install until the run times out.
-log "Nudging the bootloader (brief, early) in case a 'press any key' prompt appears"
-for _ in $(seq 1 6); do
-  echo 'sendkey ret' | socat - "UNIX-CONNECT:$WORK/mon.sock" >/dev/null 2>&1 || true
-  sleep 2
-done
-
-# Safety net: if a stray Enter did open Setup's quit-confirm dialog (only
-# possible if Setup painted unusually fast), Escape dismisses it - the same as
-# clicking "No" - while doing nothing on the "Installing" screen itself.
-sleep 8
-for _ in $(seq 1 2); do
-  echo 'sendkey esc' | socat - "UNIX-CONNECT:$WORK/mon.sock" >/dev/null 2>&1 || true
-  sleep 2
-done
+# The ISO is built with efisys_noprompt.bin, which boots straight into Windows
+# Setup with no "press any key to boot from CD/DVD" prompt - so there is no
+# keypress to send here, and sending any is actively harmful: Setup paints its
+# "Installing" screen (Cancel button focused) within ~15-20s on a fast runner,
+# after which a stray Enter cancels the install and Escape opens a modal
+# "Are you sure you want to quit?" dialog that stalls the run until timeout.
+log "Boot image is no-prompt; sending no keypresses (Setup takes focus quickly)"
 
 # ---- helpers ----------------------------------------------------------------
 # ImageMagick 6 ships 'convert'; ImageMagick 7 ships 'magick'. Use whichever.
 if command -v magick >/dev/null 2>&1; then CONVERT=magick; else CONVERT=convert; fi
-
-sendkey() {
-  echo "sendkey $1" | socat - "UNIX-CONNECT:$WORK/mon.sock" >/dev/null 2>&1 || true
-}
 
 screenshot() {
   echo "screendump $WORK/shot.ppm" | socat - "UNIX-CONNECT:$WORK/mon.sock" >/dev/null 2>&1 || true
