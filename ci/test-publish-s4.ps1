@@ -14,8 +14,11 @@
       * the shell script is LF-only (a CRLF script dies on the Linux runner)
       * credentials come only from the documented S4_* environment variables
       * every required setting is validated before any upload is attempted
-      * path-style addressing and an explicit --endpoint-url are used (S4 has
-        no AWS DNS names; virtual-host addressing breaks on dotted buckets)
+      * path-style addressing is forced and the regional endpoint is set
+        explicitly (S4 has no AWS DNS names; virtual-host addressing breaks on
+        dotted buckets)
+      * the upload uses rclone's Mega S4 provider (the AWS CLI v2 multipart
+        client is incompatible with S4 and fails with NoSuchUpload)
       * no public-read ACL or x-amz-acl header anywhere
       * the workflow gates the publish job behind the opt-in "s4" input and
         the successful boot test
@@ -78,13 +81,12 @@ foreach ($needle in @(
     'S4_ENDPOINT',
     'ISO_FILE',
     'S4_KEY',
-    'AWS_ACCESS_KEY_ID',
-    'AWS_SECRET_ACCESS_KEY',
-    'AWS_S3_ADDRESSING_STYLE=path',
-    '--endpoint-url',
-    'aws s3 cp',
-    'head-object',
-    'ContentLength'
+    'rclone',
+    'RCLONE_CONFIG_S4_PROVIDER',
+    'RCLONE_CONFIG_S4_ENDPOINT',
+    'RCLONE_CONFIG_S4_FORCE_PATH_STYLE',
+    'rclone copyto',
+    'rclone size'
 )) {
     Assert-Contains $scriptText $needle "publish-s4.sh references $needle"
 }

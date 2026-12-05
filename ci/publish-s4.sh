@@ -5,10 +5,12 @@
 # Uploads the final Windows ISO to MEGA S4 object storage as a private object,
 # alongside a small metadata.json describing the build.
 #
-# MEGA S4 is S3-compatible: requests go to the regional endpoint with AWS
-# SigV4 credentials, path-style addressing, and any region string. Objects
-# are private by default - nobody (not even bucket visitors) can read them
-# unless a presigned URL is generated explicitly.
+# MEGA S4 is S3-compatible, but its multipart handling is NOT compatible with
+# the AWS CLI v2 client: `aws s3 cp` creates a multipart upload and then every
+# UploadPart fails with "NoSuchUpload". rclone ships a dedicated "Mega" S3
+# provider and is the supported client, so the upload goes through rclone.
+# Objects are private by default - nothing becomes readable without an explicit
+# presigned link.
 #
 # Known endpoint families (the s4.mega.io names are AWS-style aliases for the
 # same locations; the megas4.com city names are the full set):
@@ -29,7 +31,8 @@
 # Optional:
 #   METADATA_JSON   path to a metadata.json to upload next to the ISO
 #                   (key derived as <S4_KEY basename dir>/metadata.json)
-#   AWS_ACCESS_KEY_ID-style env is NOT used; keys are exported here only.
+#   S4_REGION       SigV4 signature region (default us-east-1; S4 ignores it)
+#   S4_RCLONE_PROVIDER  rclone S3 provider name (default Mega, falls back to Other)
 
 set -euo pipefail
 
@@ -43,50 +46,63 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [ -n "${S4_KEY:-}" ]        || die "S4_KEY is not set"
 [ -f "$ISO_FILE" ]          || die "ISO file not found: $ISO_FILE"
 
-# ---- aws cli ---------------------------------------------------------------
-# Preinstalled on GitHub-hosted Ubuntu runners; install it on images that lack
-# it (the standalone installer needs no root).
-if ! command -v aws >/dev/null 2>&1; then
-  echo "aws CLI not found; installing v2 from the official zip"
-  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o /tmp/awscliv2.zip
-  (cd /tmp && unzip -q awscliv2.zip && ./aws/install --bin-dir /tmp/aws-install -i /tmp/aws-install 2>/dev/null \
-    || ./aws/install)
-  export PATH="/usr/local/bin:$PATH"
+# ---- rclone ----------------------------------------------------------------
+# Preinstalled on some images; otherwise install the official build (needs root,
+# which GitHub-hosted Ubuntu runners provide).
+if ! command -v rclone >/dev/null 2>&1; then
+  echo "rclone not found; installing from https://rclone.org/install.sh"
+  curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1 \
+    || curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1 \
+    || die "failed to install rclone"
 fi
-command -v aws >/dev/null 2>&1 || die "aws CLI unavailable"
+command -v rclone >/dev/null 2>&1 || die "rclone unavailable"
 
-# Credentials only via environment for this process tree; nothing is written to
-# ~/.aws and nothing is echoed.
-export AWS_ACCESS_KEY_ID="$S4_ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
-unset AWS_SESSION_TOKEN                      # long-term keys; an empty token can break signing
-export AWS_REGION="${S4_REGION:-us-east-1}"  # signature scope only; S4 ignores the value
-export AWS_S3_ADDRESSING_STYLE=path          # S4 URLs are https://<endpoint>/<bucket>/<key>
-
-# AWS CLI v2 attaches CRC32 flexible checksums (aws-chunked bodies and
-# x-amz-sdk-checksum-* headers) to requests by default. Many S3-compatible
-# providers, MEGA S4 included, do not understand these and desync multipart
-# uploads - which surfaces as "NoSuchUpload ... UploadPart" right after the
-# upload is created. Only calculate/validate checksums when the API demands
-# it, so parts go up as plain signed PUTs.
-export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
-export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
-
+# Endpoint must carry a scheme for rclone.
 ENDPOINT="$S4_ENDPOINT"
 case "$ENDPOINT" in
   http://*|https://*) ;;
   *) ENDPOINT="https://$ENDPOINT" ;;
 esac
-URI="s3://$S4_BUCKET/$S4_KEY"
 
-# ---- upload ----------------------------------------------------------------
+# Configure the remote purely through the environment: no config file is
+# written and no credential lands on disk or in process arguments.
+export RCLONE_CONFIG_S4_TYPE=s3
+export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+export RCLONE_CONFIG_S4_REGION="${S4_REGION:-us-east-1}"   # signature scope only
+export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true              # S4 URLs are https://<endpoint>/<bucket>/<key>
+export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true               # the bucket must already exist
+
 SIZE_BYTES=$(stat -c %s "$ISO_FILE" 2>/dev/null || stat -f %z "$ISO_FILE")
-echo "Uploading $ISO_FILE ($SIZE_BYTES bytes) -> $URI"
-aws s3 cp "$ISO_FILE" "$URI" --endpoint-url "$ENDPOINT" --no-progress
 
-# head-object fails if the object is absent; size mismatch fails the step.
-REMOTE_SIZE=$(aws s3api head-object --bucket "$S4_BUCKET" --key "$S4_KEY" \
-  --endpoint-url "$ENDPOINT" --query ContentLength --output text)
+# upload_with_provider <name>: configure the provider, verify the remote is
+# reachable/auth works (idempotent bucket ensure), then copy the ISO.
+upload_with_provider() {
+  local provider="$1"
+  export RCLONE_CONFIG_S4_PROVIDER="$provider"
+  # Cheap preflight: an existing bucket makes this a no-op, while a bad
+  # provider name / credentials fail here before moving any bytes.
+  rclone mkdir "S4:$S4_BUCKET" >/dev/null 2>&1 || return 1
+  rclone copyto "$ISO_FILE" "S4:$S4_BUCKET/$S4_KEY" \
+    --s3-chunk-size 64M --s3-upload-concurrency 4 \
+    --transfers 1 --checkers 1 --retries 3 \
+    --stats-one-line --stats 30s
+}
+
+PROVIDER="${S4_RCLONE_PROVIDER:-Mega}"
+echo "Uploading $ISO_FILE ($SIZE_BYTES bytes) -> s3://$S4_BUCKET/$S4_KEY (rclone provider=$PROVIDER)"
+if ! upload_with_provider "$PROVIDER"; then
+  if [ "$PROVIDER" != "Other" ]; then
+    echo "rclone provider=$PROVIDER failed; retrying with provider=Other"
+    upload_with_provider Other || die "rclone upload failed with both $PROVIDER and Other providers"
+  else
+    die "rclone upload failed (provider=Other)"
+  fi
+fi
+
+# Verify the object landed with the expected size.
+REMOTE_SIZE=$(rclone size "S4:$S4_BUCKET/$S4_KEY" --json | jq -r '.bytes')
 if [ "$REMOTE_SIZE" != "$SIZE_BYTES" ]; then
   die "size mismatch after upload: local=$SIZE_BYTES remote=$REMOTE_SIZE"
 fi
@@ -96,10 +112,10 @@ echo "Verified remote object size matches ($REMOTE_SIZE bytes)."
 if [ -n "${METADATA_JSON:-}" ] && [ -f "$METADATA_JSON" ]; then
   KEY_DIR="$(dirname "$S4_KEY")"
   if [ "$KEY_DIR" = "." ]; then META_KEY="metadata.json"; else META_KEY="$KEY_DIR/metadata.json"; fi
-  aws s3 cp "$METADATA_JSON" "s3://$S4_BUCKET/$META_KEY" --endpoint-url "$ENDPOINT" --no-progress
-  aws s3api head-object --bucket "$S4_BUCKET" --key "$META_KEY" --endpoint-url "$ENDPOINT" >/dev/null
+  rclone copyto "$METADATA_JSON" "S4:$S4_BUCKET/$META_KEY" \
+    --s3-chunk-size 64M --transfers 1 --checkers 1
   echo "Uploaded metadata sidecar -> s3://$S4_BUCKET/$META_KEY"
 fi
 
-echo "Published final ISO as a private object: $URI"
-echo "Use 'aws s3 presign $URI --endpoint-url $ENDPOINT --expires-in 86400' (with the same credentials) to grant temporary download access."
+echo "Published final ISO as a private object: s3://$S4_BUCKET/$S4_KEY"
+echo "Grant temporary access with: rclone link S4:$S4_BUCKET/$S4_KEY --expire 24h"
