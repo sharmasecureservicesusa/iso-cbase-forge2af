@@ -63,6 +63,15 @@ unset AWS_SESSION_TOKEN                      # long-term keys; an empty token ca
 export AWS_REGION="${S4_REGION:-us-east-1}"  # signature scope only; S4 ignores the value
 export AWS_S3_ADDRESSING_STYLE=path          # S4 URLs are https://<endpoint>/<bucket>/<key>
 
+# AWS CLI v2 attaches CRC32 flexible checksums (aws-chunked bodies and
+# x-amz-sdk-checksum-* headers) to requests by default. Many S3-compatible
+# providers, MEGA S4 included, do not understand these and desync multipart
+# uploads - which surfaces as "NoSuchUpload ... UploadPart" right after the
+# upload is created. Only calculate/validate checksums when the API demands
+# it, so parts go up as plain signed PUTs.
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+
 ENDPOINT="$S4_ENDPOINT"
 case "$ENDPOINT" in
   http://*|https://*) ;;

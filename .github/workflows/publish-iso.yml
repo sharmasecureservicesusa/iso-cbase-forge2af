@@ -1,0 +1,108 @@
+name: Publish existing ISO to MEGA S4
+
+# Dispatch-only helper: take the final-iso artifact from a previous
+# "Verify ISO autoboots to desktop" run and publish it to MEGA S4 as a private
+# object, reusing ci/publish-s4.sh. Handy to (re)publish an already-validated
+# ISO without rebuilding it, and to exercise the upload path on its own.
+#
+# The object key matches the main pipeline's convention - one folder per build
+# run: winuup/<os>/<run_id>/final.iso - so an ISO published here lands in the
+# same place the in-band publish step would have used.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id that produced the final-iso artifact (e.g. 47462431648)'
+        required: true
+        type: string
+      os:
+        description: 'OS label for the object path (windows-server or windows-11)'
+        required: false
+        type: string
+        default: 'windows-server'
+      edition:
+        description: 'Edition label (metadata only, optional)'
+        required: false
+        type: string
+        default: ''
+      s4_endpoint:
+        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read   # download an artifact from another run
+
+jobs:
+  publish:
+    name: Publish ISO to MEGA S4
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+      S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+      S4_BUCKET: ${{ secrets.S4_BUCKET }}
+      S4_ENDPOINT: ${{ secrets.S4_ENDPOINT || inputs.s4_endpoint }}
+      OS: ${{ inputs.os }}
+      EDITION: ${{ inputs.edition }}
+      SOURCE_RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download validated ISO from source run
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso
+          path: ${{ runner.temp }}/iso
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare object key and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
+
+          S4_KEY="winuup/${OS}/${SOURCE_RUN_ID}/final.iso"
+          SIZE_BYTES="$(stat -c %s "$ISO")"
+          SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
+          echo "sha256: $SHA256"
+
+          METADATA_JSON="$RUNNER_TEMP/metadata.json"
+          jq -n \
+            --arg run_id "$SOURCE_RUN_ID" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF_NAME" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg os "$OS" \
+            --arg edition "$EDITION" \
+            --arg object_key "$S4_KEY" \
+            --arg sha256 "$SHA256" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size_bytes "$SIZE_BYTES" \
+            '{created_at: $created_at, run_id: $run_id, run_url: $run_url,
+              repo: $repo, sha: $sha, ref: $ref, actor: $actor,
+              os: $os, edition: $edition,
+              object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
+              validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)",
+              republished: true}' \
+            > "$METADATA_JSON"
+          cat "$METADATA_JSON"
+
+          {
+            echo "S4_KEY=$S4_KEY"
+            echo "ISO_FILE=$ISO"
+            echo "METADATA_JSON=$METADATA_JSON"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish ISO + metadata to MEGA S4
+        shell: bash
+        run: bash ci/publish-s4.sh
