@@ -90,6 +90,18 @@ upload_with_provider() {
     --stats-one-line --stats 30s
 }
 
+KEY_DIR="$(dirname "$S4_KEY")"
+PARENT_DIR="$(dirname "$KEY_DIR")"
+
+echo "Checking MEGA S4 object storage for existing ISOs in s3://$S4_BUCKET/$KEY_DIR..."
+EXISTING_ISOS=$(rclone lsf "S4:$S4_BUCKET/$KEY_DIR" --include "*.iso" --recursive 2>/dev/null || true)
+if [ -n "$EXISTING_ISOS" ]; then
+  echo "Found existing ISO(s) in s3://$S4_BUCKET/$KEY_DIR (will be replaced):"
+  echo "$EXISTING_ISOS"
+else
+  echo "No existing ISO found in s3://$S4_BUCKET/$KEY_DIR."
+fi
+
 PROVIDER="${S4_RCLONE_PROVIDER:-Mega}"
 echo "Uploading $ISO_FILE ($SIZE_BYTES bytes) -> s3://$S4_BUCKET/$S4_KEY (rclone provider=$PROVIDER)"
 if ! upload_with_provider "$PROVIDER"; then
@@ -110,12 +122,54 @@ echo "Verified remote object size matches ($REMOTE_SIZE bytes)."
 
 # ---- metadata sidecar (optional) -------------------------------------------
 if [ -n "${METADATA_JSON:-}" ] && [ -f "$METADATA_JSON" ]; then
-  KEY_DIR="$(dirname "$S4_KEY")"
   if [ "$KEY_DIR" = "." ]; then META_KEY="metadata.json"; else META_KEY="$KEY_DIR/metadata.json"; fi
   rclone copyto "$METADATA_JSON" "S4:$S4_BUCKET/$META_KEY" \
     --s3-chunk-size 64M --transfers 1 --checkers 1
   echo "Uploaded metadata sidecar -> s3://$S4_BUCKET/$META_KEY"
 fi
 
+# ---- retention enforcement: keep only one ISO per edition ------------------
+echo "Enforcing retention: keeping only one ISO for this Windows edition in s3://$S4_BUCKET/$KEY_DIR..."
+
+# 1. Prune any alternate/older ISOs inside the edition folder
+DIR_ISOS=$(rclone lsf "S4:$S4_BUCKET/$KEY_DIR" --include "*.iso" --recursive 2>/dev/null || true)
+while IFS= read -r rel_iso; do
+  [ -z "$rel_iso" ] && continue
+  candidate_key="$KEY_DIR/$rel_iso"
+  if [ "$candidate_key" != "$S4_KEY" ]; then
+    echo "Pruning older ISO: s3://$S4_BUCKET/$candidate_key"
+    rclone deletefile "S4:$S4_BUCKET/$candidate_key" 2>/dev/null || true
+    candidate_meta="$(dirname "$candidate_key")/metadata.json"
+    rclone deletefile "S4:$S4_BUCKET/$candidate_meta" 2>/dev/null || true
+  fi
+done <<< "$DIR_ISOS"
+
+# 2. Prune any legacy unpruned numeric run-id directories under PARENT_DIR
+if [ -n "$PARENT_DIR" ] && [ "$PARENT_DIR" != "." ]; then
+  LEGACY_DIRS=$(rclone lsf "S4:$S4_BUCKET/$PARENT_DIR" --dirs-only 2>/dev/null || true)
+  while IFS= read -r dir; do
+    [ -z "$dir" ] && continue
+    dir_clean="${dir%/}"
+    # If the directory name is purely numeric (a GitHub run_id like 47468463040), purge it
+    if [[ "$dir_clean" =~ ^[0-9]+$ ]]; then
+      echo "Purging legacy unpruned run directory: s3://$S4_BUCKET/$PARENT_DIR/$dir_clean"
+      rclone purge "S4:$S4_BUCKET/$PARENT_DIR/$dir_clean" 2>/dev/null || true
+    fi
+  done <<< "$LEGACY_DIRS"
+fi
+
+# Clean up any empty directories left behind
+rclone rmdirs "S4:$S4_BUCKET/$KEY_DIR" --leave-root 2>/dev/null || true
+if [ -n "$PARENT_DIR" ] && [ "$PARENT_DIR" != "." ]; then
+  rclone rmdirs "S4:$S4_BUCKET/$PARENT_DIR" --leave-root 2>/dev/null || true
+fi
+
+# Final verification: exactly 1 ISO exists in KEY_DIR
+FINAL_ISO_COUNT=$(rclone lsf "S4:$S4_BUCKET/$KEY_DIR" --include "*.iso" --recursive 2>/dev/null | grep -v '^$' | wc -l)
+if [ "$FINAL_ISO_COUNT" -ne 1 ]; then
+  die "Retention check failed: expected exactly 1 ISO in s3://$S4_BUCKET/$KEY_DIR, found $FINAL_ISO_COUNT"
+fi
+
+echo "Verified: exactly 1 ISO kept for this Windows edition at s3://$S4_BUCKET/$S4_KEY"
 echo "Published final ISO as a private object: s3://$S4_BUCKET/$S4_KEY"
 echo "Grant temporary access with: rclone link S4:$S4_BUCKET/$S4_KEY --expire 24h"

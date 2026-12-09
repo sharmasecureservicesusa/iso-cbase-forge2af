@@ -324,8 +324,17 @@ jobs:
           if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
           echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
 
-          # One folder per run; nothing is ever overwritten.
-          S4_KEY="winuup/${OS}/$GITHUB_RUN_ID/final.iso"
+          # One ISO per Windows edition: resolve edition label and slug.
+          TARGET_EDITION="${INSTALL_EDITION:-${EDITION:-}}"
+          if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-server" ]; then
+            TARGET_EDITION="SERVERSTANDARD"
+          fi
+          if [ -z "$TARGET_EDITION" ]; then
+            TARGET_EDITION="default"
+          fi
+          EDITION_SLUG="$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')"
+
+          S4_KEY="winuup/${OS}/${EDITION_SLUG}/final.iso"
           SIZE_BYTES="$(stat -c %s "$ISO")"
           SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
           echo "sha256: $SHA256"
@@ -341,6 +350,8 @@ jobs:
             --arg os "$OS" \
             --arg edition "$EDITION" \
             --arg install_edition "$INSTALL_EDITION" \
+            --arg target_edition "$TARGET_EDITION" \
+            --arg edition_slug "$EDITION_SLUG" \
             --arg object_key "$S4_KEY" \
             --arg sha256 "$SHA256" \
             --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -348,6 +359,7 @@ jobs:
             '{created_at: $created_at, run_id: $run_id, run_url: $run_url,
               repo: $repo, sha: $sha, ref: $ref, actor: $actor,
               os: $os, edition: $edition, install_edition: $install_edition,
+              target_edition: $target_edition, edition_slug: $edition_slug,
               object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
               validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)"}' \
             > "$METADATA_JSON"

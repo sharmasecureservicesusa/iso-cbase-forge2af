@@ -86,7 +86,11 @@ foreach ($needle in @(
     'RCLONE_CONFIG_S4_ENDPOINT',
     'RCLONE_CONFIG_S4_FORCE_PATH_STYLE',
     'rclone copyto',
-    'rclone size'
+    'rclone size',
+    'FINAL_ISO_COUNT',
+    'rclone deletefile',
+    'rclone purge',
+    'rclone lsf'
 )) {
     Assert-Contains $scriptText $needle "publish-s4.sh references $needle"
 }
@@ -107,7 +111,9 @@ foreach ($needle in @(
     'secrets.S4_SECRET_KEY',
     'secrets.S4_BUCKET',
     'secrets.S4_ENDPOINT',
-    'bash ci/publish-s4.sh'
+    'bash ci/publish-s4.sh',
+    'EDITION_SLUG',
+    'winuup/${OS}/${EDITION_SLUG}/final.iso'
 )) {
     Assert-Contains $workflowText $needle "workflow wires $needle"
 }
