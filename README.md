@@ -31,7 +31,7 @@ Requires **Windows**, **PowerShell 5.1 or 7**, and an **elevated** shell
 
 The script is self-contained for the converter: if you don't supply
 `-ConverterDir` or `-ConverterUrl`, it downloads the upstream
-`uup-converter-wimlib-v129.7z` package and extracts it with 7-Zip (or the
+`uup-converter-wimlib-v130.7z` package and extracts it with 7-Zip (or the
 upstream `7zr.exe` if 7-Zip is not installed).
 
 ## Edition selection

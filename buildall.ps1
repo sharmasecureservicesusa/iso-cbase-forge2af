@@ -38,7 +38,7 @@
 
 .PARAMETER ConverterUrl
     URL of a converter archive (.7z or .zip). When omitted, the default native
-    Windows package (uup-converter-wimlib-v129.7z) is downloaded from the
+    Windows package (uup-converter-wimlib-v130.7z) is downloaded from the
     uupdump.net misc repository. .7z files require 7-Zip or the upstream 7zr.exe.
 
 .PARAMETER ConverterScript
@@ -400,7 +400,7 @@ if ($DryRun) {
 #-------------------------------------------------------------------------------
 # Step 2 - resolve/obtain the UUP Dump converter.
 #-------------------------------------------------------------------------------
-$nativeDefaultUrl = 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/uup-converter-wimlib-v129.7z'
+$nativeDefaultUrl = 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/uup-converter-wimlib-v130.7z'
 
 if (-not $ConverterDir) {
     if (-not $ConverterUrl) {

@@ -45,11 +45,11 @@ function Resolve-Wimlib {
     # Self-bootstrap from the upstream converter package (~1.7 MiB).
     Write-Host 'wimlib-imagex.exe not found locally; bootstrapping from uupdump.net...' -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path $DownloadDir | Out-Null
-    $archive = Join-Path $DownloadDir 'uup-converter-wimlib-v129.7z'
+    $archive = Join-Path $DownloadDir 'uup-converter-wimlib-v130.7z'
     $binDir  = Join-Path $DownloadDir 'convbin'
     $wimlib  = Join-Path $binDir 'wimlib-imagex.exe'
 
-    Invoke-WebRequest -Uri 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/uup-converter-wimlib-v129.7z' -OutFile $archive -UseBasicParsing
+    Invoke-WebRequest -Uri 'https://git.uupdump.net/uup-dump/misc/raw/branch/master/uup-converter-wimlib-v130.7z' -OutFile $archive -UseBasicParsing
 
     # Use 7-Zip if present, otherwise bootstrap the standalone 7zr.exe too.
     $sevenZ = $null
