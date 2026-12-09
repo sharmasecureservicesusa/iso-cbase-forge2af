@@ -73,6 +73,12 @@ jobs:
           if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-server" ]; then
             TARGET_EDITION="SERVERSTANDARD"
           fi
+          if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-11" ]; then
+            TARGET_EDITION="pro"
+          fi
+          if [ "$OS" = "windows-11" ] && [ "$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]')" = "enterprise" ]; then
+            TARGET_EDITION="pro"
+          fi
           if [ -z "$TARGET_EDITION" ]; then
             TARGET_EDITION="default"
           fi

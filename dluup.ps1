@@ -51,6 +51,10 @@
     like). These are single-file update payloads, not fresh installable media,
     so they are excluded by default when hunting for the newest full build.
 
+.PARAMETER BuildId
+    Explicit UUP Dump build UUID (e.g. d31d956f-779c-4be6-835a-d5833f12d7b0).
+    When supplied, /listid.php search is skipped entirely.
+
 .PARAMETER ThrottleLimit
     Maximum concurrent downloads. Defaults to 8.
 
@@ -95,6 +99,8 @@ param(
     [switch]$ListEditions,
 
     [switch]$IncludeCumulativeUpdates,
+
+    [string]$BuildId,
 
     [ValidateRange(1, 64)]
     [int]$ThrottleLimit = 8,
@@ -148,7 +154,7 @@ function Invoke-UupApi {
     while ($true) {
         $attempt++
         try {
-            return Invoke-RestMethod -Uri $uri -Method Get -UseBasicParsing -TimeoutSec 60
+            return Invoke-RestMethod -Uri $uri -Method Get -UseBasicParsing -TimeoutSec 120
         }
         catch {
             $status = $null
@@ -185,31 +191,42 @@ function Test-InstallableBuildTitle {
 #------------------------------------------------------------------------------
 # Step 1 - locate the newest matching build in the UUP Dump database.
 #------------------------------------------------------------------------------
-Write-Host "Querying UUP Dump for '$Search' builds..." -ForegroundColor Cyan
-$list = Invoke-UupApi -Endpoint 'listid.php' -Query @{ search = $Search; sortByDate = 1 }
-
-if (-not $list.response.builds) {
-    throw "No builds returned for search '$Search'."
+if ($BuildId) {
+    Write-Host "Using specified UUP Dump build UUID: $BuildId" -ForegroundColor Cyan
+    $target = [PSCustomObject]@{
+        uuid  = $BuildId
+        title = "Build $BuildId"
+        build = $BuildId
+        arch  = $Arch
+    }
 }
+else {
+    Write-Host "Querying UUP Dump for '$Search' builds..." -ForegroundColor Cyan
+    $list = Invoke-UupApi -Endpoint 'listid.php' -Query @{ search = $Search; sortByDate = 1 }
 
-# /listid.php returns `builds` as a JSON object keyed by position ("37", "43",
-# ...), not an array. Enumerate the properties to flatten it into a list of
-# build objects.
-$buildsRaw = $list.response.builds
-$builds = foreach ($p in $buildsRaw.PSObject.Properties) { $p.Value }
+    if (-not $list.response.builds) {
+        throw "No builds returned for search '$Search'."
+    }
 
-if ($Arch -ne 'all') {
-    $builds = @($builds | Where-Object { $_.arch -eq $Arch })
-}
-if (-not $IncludeCumulativeUpdates) {
-    $builds = @($builds | Where-Object { Test-InstallableBuildTitle $_.title })
-}
-if (-not $builds) {
-    throw "No builds match arch '$Arch' for search '$Search' (IncludeCumulativeUpdates=$IncludeCumulativeUpdates)."
-}
+    # /listid.php returns `builds` as a JSON object keyed by position ("37", "43",
+    # ...), not an array. Enumerate the properties to flatten it into a list of
+    # build objects.
+    $buildsRaw = $list.response.builds
+    $builds = foreach ($p in $buildsRaw.PSObject.Properties) { $p.Value }
 
-# listid.php was called with sortByDate=1, so the newest build is first.
-$target = $builds | Select-Object -First 1
+    if ($Arch -ne 'all') {
+        $builds = @($builds | Where-Object { $_.arch -eq $Arch })
+    }
+    if (-not $IncludeCumulativeUpdates) {
+        $builds = @($builds | Where-Object { Test-InstallableBuildTitle $_.title })
+    }
+    if (-not $builds) {
+        throw "No builds match arch '$Arch' for search '$Search' (IncludeCumulativeUpdates=$IncludeCumulativeUpdates)."
+    }
+
+    # listid.php was called with sortByDate=1, so the newest build is first.
+    $target = $builds | Select-Object -First 1
+}
 
 #------------------------------------------------------------------------------
 # Optional: list available editions and exit.
@@ -315,6 +332,11 @@ $set = [PSCustomObject]@{
     }
     jsonApiVersion = $lastResponse.jsonApiVersion
 }
+
+# If a direct -BuildId was passed, enrich $target with real metadata from /get.php
+if ($lastResponse.response.build)      { $target.build = $lastResponse.response.build }
+if ($lastResponse.response.updateName) { $target.title = $lastResponse.response.updateName }
+if ($lastResponse.response.arch)       { $target.arch  = $lastResponse.response.arch }
 
 $entries = foreach ($kv in $mergedFiles.GetEnumerator()) {
     [PSCustomObject]@{

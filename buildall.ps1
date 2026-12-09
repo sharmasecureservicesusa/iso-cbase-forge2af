@@ -88,6 +88,9 @@
     Passed to dluup.ps1. Include update-package builds (Cumulative/OOBE/Preview
     updates), which are excluded by default because they are not installable.
 
+.PARAMETER BuildId
+    Passed to dluup.ps1. Explicit UUP Dump build UUID.
+
 .PARAMETER ThrottleLimit
     Passed to dluup.ps1. Concurrent downloads.
 
@@ -195,6 +198,7 @@ param(
     [string]$Language = 'en-us',
     [string[]]$Edition,
     [switch]$IncludeCumulativeUpdates,
+    [string]$BuildId,
     [ValidateRange(1, 64)]
     [int]$ThrottleLimit = 8,
     [ValidateRange(1, 20)]
@@ -382,6 +386,7 @@ $dluupArgs = @{
     ThrottleLimit  = $ThrottleLimit
     MaxRetries     = $MaxRetries
 }
+if ($BuildId)                   { $dluupArgs['BuildId']                = $BuildId }
 if ($Edition)                   { $dluupArgs['Edition']                = $Edition -join ',' }
 if ($IncludeCumulativeUpdates)  { $dluupArgs['IncludeCumulativeUpdates'] = $true }
 if ($SkipHashCheck)             { $dluupArgs['SkipHashCheck']          = $true }

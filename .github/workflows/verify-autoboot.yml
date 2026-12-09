@@ -47,6 +47,11 @@ on:
           - windows-server
           - windows-11
         default: windows-server
+      build_id:
+        description: 'Explicit UUP Dump build UUID (e.g. d31d956f-779c-4be6-835a-d5833f12d7b0). Blank = query newest by search.'
+        required: false
+        type: string
+        default: ''
       edition:
         description: 'Edition(s) to download (comma-separated).'
         required: false
@@ -163,6 +168,7 @@ jobs:
         env:
           ISO_URL: ${{ inputs.iso_url }}
           OS: ${{ inputs.os }}
+          BUILD_ID: ${{ inputs.build_id }}
           EDITION: ${{ inputs.edition }}
           INSTALL_EDITION: ${{ inputs.install_edition }}
           PRODUCT_KEY: ${{ inputs.product_key }}
@@ -180,20 +186,44 @@ jobs:
             $pw = ConvertTo-SecureString -String $env:ADMIN_PASSWORD -AsPlainText -Force
             $search = if ($env:OS -eq 'windows-11') { 'Windows 11' } else { 'Windows Server' }
             $installEdition = $env:INSTALL_EDITION
-            if (-not $installEdition -and $env:OS -eq 'windows-server') {
-              # Server index 1 is usually Core (no desktop). Default to Desktop Experience.
-              $installEdition = 'SERVERSTANDARD'
+            $edition = $env:EDITION
+
+            if ($env:OS -eq 'windows-server') {
+              if (-not $installEdition) {
+                # Server index 1 is usually Core (no desktop). Default to Desktop Experience.
+                $installEdition = 'SERVERSTANDARD'
+              }
             }
+
+            if ($env:OS -eq 'windows-11') {
+              # Windows 11 index 1 is usually Home (no unattended autologon). Default to Pro.
+              if (-not $installEdition) {
+                $installEdition = 'Pro'
+              }
+              # If Enterprise was requested for Windows 11, UUP Dump only provides
+              # Professional / Core packages. Map to Pro for reliable automated build & logon.
+              if ($installEdition -match '(?i)enterprise') {
+                Write-Warning "Windows 11 retail UUP media provides Pro and Home; using Pro for unattended autologon."
+                $installEdition = 'Pro'
+              }
+              if ($edition -match '(?i)enterprise') {
+                Write-Warning "UUP Dump does not provide standalone Windows 11 Enterprise; using PROFESSIONAL."
+                $edition = 'PROFESSIONAL'
+              }
+            }
+
             $bArgs = @{
-              OutputIso        = $isoPath
-              AdminPassword    = $pw
-              Search           = $search
-              WimCompression   = 'fast'
+              OutputIso          = $isoPath
+              AdminPassword      = $pw
+              Search             = $search
+              WimCompression     = 'fast'
               SkipIntegrityCheck = $true
+              MaxRetries         = 10
             }
-            if ($env:EDITION)    { $bArgs['Edition']        = ($env:EDITION -split ',') }
-            if ($installEdition) { $bArgs['InstallEdition'] = $installEdition }
-            if ($env:PRODUCT_KEY) { $bArgs['ProductKey']    = $env:PRODUCT_KEY }
+            if ($env:BUILD_ID)       { $bArgs['BuildId']        = $env:BUILD_ID }
+            if ($edition)            { $bArgs['Edition']        = ($edition -split ',') }
+            if ($installEdition)     { $bArgs['InstallEdition'] = $installEdition }
+            if ($env:PRODUCT_KEY)    { $bArgs['ProductKey']    = $env:PRODUCT_KEY }
             & (Join-Path $env:GITHUB_WORKSPACE 'buildall.ps1') @bArgs
           }
 
@@ -328,6 +358,12 @@ jobs:
           TARGET_EDITION="${INSTALL_EDITION:-${EDITION:-}}"
           if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-server" ]; then
             TARGET_EDITION="SERVERSTANDARD"
+          fi
+          if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-11" ]; then
+            TARGET_EDITION="pro"
+          fi
+          if [ "$OS" = "windows-11" ] && [ "$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]')" = "enterprise" ]; then
+            TARGET_EDITION="pro"
           fi
           if [ -z "$TARGET_EDITION" ]; then
             TARGET_EDITION="default"
