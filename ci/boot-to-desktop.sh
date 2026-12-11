@@ -41,8 +41,29 @@ ISO="${1:?usage: boot-to-desktop.sh <iso-file> [workdir]}"
 WORK="${2:-${TMPDIR:-/tmp}/boottest}"
 mkdir -p "$WORK"
 
-VM_CPUS="${VM_CPUS:-12}"
-VM_RAM_MB="${VM_RAM_MB:-32768}"
+HOST_CPUS=$(nproc 2>/dev/null || echo 4)
+HOST_RAM_KB=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}' || echo 16000000)
+HOST_RAM_MB=$(( HOST_RAM_KB / 1024 ))
+
+if [ -z "${VM_CPUS:-}" ]; then
+  if [ "$HOST_CPUS" -ge 16 ]; then
+    VM_CPUS=12
+  elif [ "$HOST_CPUS" -ge 8 ]; then
+    VM_CPUS=6
+  else
+    VM_CPUS=$(( HOST_CPUS > 2 ? HOST_CPUS - 1 : HOST_CPUS ))
+  fi
+fi
+
+if [ -z "${VM_RAM_MB:-}" ]; then
+  if [ "$HOST_RAM_MB" -ge 48000 ]; then
+    VM_RAM_MB=32768
+  elif [ "$HOST_RAM_MB" -ge 24000 ]; then
+    VM_RAM_MB=16384
+  else
+    VM_RAM_MB=$(( HOST_RAM_MB * 3 / 4 ))
+  fi
+fi
 if [ -z "${DISK_GB:-}" ]; then
   if [ "${WIN11:-0}" = "1" ]; then DISK_GB=64; else DISK_GB=40; fi
 fi

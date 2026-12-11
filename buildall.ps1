@@ -74,6 +74,17 @@
 .PARAMETER Arch
     Passed to dluup.ps1. Architecture: amd64 (default), arm64, x86, all.
 
+.PARAMETER OS
+    Target Windows family: 'windows-server' or 'windows-11'. Defaults to 'auto',
+    which resolves to 'windows-11' if -Search contains 'Windows 11', otherwise
+    'windows-server'. Maps to settings folder 'w11' for Windows 11 and 'ws22' for
+    Windows Server.
+
+.PARAMETER ConfigDir
+    Path to a directory containing ConvertConfig.ini and CustomAppsList.txt.
+    When omitted, defaults to the 'w11' or 'ws22' folder inside the script
+    directory matching -OS.
+
 .PARAMETER Search
     Passed to dluup.ps1. Defaults to 'Windows Server'.
 
@@ -193,6 +204,9 @@ param(
 
     [ValidateSet('amd64', 'arm64', 'x86', 'all')]
     [string]$Arch = 'amd64',
+    [ValidateSet('windows-server', 'windows-11', 'auto')]
+    [string]$OS = 'auto',
+    [string]$ConfigDir,
     [string]$Search = 'Windows Server',
     [ValidatePattern('^(all|[a-z]{2,3}-[A-Za-z0-9]{2,4})$')]
     [string]$Language = 'en-us',
@@ -241,6 +255,29 @@ try {
 } catch { }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+
+$resolvedOS = $OS
+if (-not $resolvedOS -or $resolvedOS -eq 'auto') {
+    if ($Search -match '(?i)Windows\s*11') {
+        $resolvedOS = 'windows-11'
+    }
+    else {
+        $resolvedOS = 'windows-server'
+    }
+}
+
+if (-not $ConfigDir) {
+    $targetFolder = if ($resolvedOS -eq 'windows-11') { 'w11' } else { 'ws22' }
+    $candidateDir = Join-Path $scriptDir $targetFolder
+    if (Test-Path -LiteralPath $candidateDir) {
+        $ConfigDir = $candidateDir
+    }
+}
+
+Write-Host "Target OS   : $resolvedOS" -ForegroundColor Cyan
+if ($ConfigDir) {
+    Write-Host "Settings dir: $ConfigDir" -ForegroundColor Cyan
+}
 
 if (-not $WorkDir) {
     $WorkDir = Join-Path $env:TEMP ('buildall-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -360,13 +397,11 @@ function Get-ConverterOutput {
         return $staged.FullName
     }
 
-    if ($BuildIso) {
-        $iso = Get-ChildItem -LiteralPath $Root -Filter *.iso -Recurse -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($iso) {
-            Write-Host "Found converter ISO: $($iso.FullName)"
-            return $iso.FullName
-        }
+    $iso = Get-ChildItem -LiteralPath $Root -Filter *.iso -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($iso) {
+        Write-Host "Found converter ISO: $($iso.FullName)"
+        return $iso.FullName
     }
 
     throw "Converter produced no staged sources tree or .iso under $Root."
@@ -472,6 +507,20 @@ else {
 Write-Host ''
 Write-Host '=== Step 3: running UUP Dump converter ===' -ForegroundColor Yellow
 
+if ($ConfigDir -and (Test-Path -LiteralPath $ConfigDir)) {
+    $srcCustomApps = Join-Path $ConfigDir 'CustomAppsList.txt'
+    if (Test-Path -LiteralPath $srcCustomApps) {
+        Write-Host "Applying CustomAppsList.txt from $ConfigDir" -ForegroundColor Cyan
+        Copy-Item -LiteralPath $srcCustomApps -Destination (Join-Path $convDir 'CustomAppsList.txt') -Force
+    }
+
+    $srcConvertConfig = Join-Path $ConfigDir 'ConvertConfig.ini'
+    if (Test-Path -LiteralPath $srcConvertConfig) {
+        Write-Host "Applying ConvertConfig.ini from $ConfigDir" -ForegroundColor Cyan
+        Copy-Item -LiteralPath $srcConvertConfig -Destination (Join-Path $convDir 'ConvertConfig.ini') -Force
+    }
+}
+
 $uupStage = $UupDir
 
 if ($convScript -match 'convert\.sh$') {
@@ -529,10 +578,17 @@ elseif ($convScript -match 'convert-UUP\.cmd$') {
     # AutoExit=1 is required: otherwise convert-UUP.cmd prompts
     # "Press 0 or q to exit" at the end and hangs the pipeline.
     $convIni = Join-Path $convDir 'ConvertConfig.ini'
-    Set-ConvertConfigValue -Path $convIni -Key 'AutoStart' -Value $ConverterAutoStart
+    if ($PSBoundParameters.ContainsKey('ConverterAutoStart')) {
+        Set-ConvertConfigValue -Path $convIni -Key 'AutoStart' -Value $ConverterAutoStart
+    }
     Set-ConvertConfigValue -Path $convIni -Key 'AutoExit'  -Value '1'
-    $skipIsoValue = if ($ConverterBuildIso) { '0' } else { '1' }
-    Set-ConvertConfigValue -Path $convIni -Key 'SkipISO'   -Value $skipIsoValue
+    if ($PSBoundParameters.ContainsKey('ConverterBuildIso')) {
+        $skipIsoValue = if ($ConverterBuildIso) { '0' } else { '1' }
+        Set-ConvertConfigValue -Path $convIni -Key 'SkipISO'   -Value $skipIsoValue
+    }
+    if (Test-Path -LiteralPath (Join-Path $convDir 'CustomAppsList.txt')) {
+        Set-ConvertConfigValue -Path $convIni -Key 'CustomList' -Value '1'
+    }
 
     Write-Host '=== Step 3b: running convert-UUP.cmd ===' -ForegroundColor Yellow
     # Reference the script by leaf name (WorkingDirectory is its folder) so the

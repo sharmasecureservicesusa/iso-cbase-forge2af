@@ -113,7 +113,7 @@ foreach ($needle in @(
     'secrets.S4_ENDPOINT',
     'bash ci/publish-s4.sh',
     'EDITION_SLUG',
-    'winuup/${OS}/${EDITION_SLUG}/final.iso'
+    'winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso'
 )) {
     Assert-Contains $workflowText $needle "workflow wires $needle"
 }

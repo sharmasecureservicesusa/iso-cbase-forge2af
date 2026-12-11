@@ -1,0 +1,107 @@
+name: "[Disabled] Blacksmith - Verify ISO autoboots to desktop"
+
+# Disabled: replaced by GitHub-hosted runner workflow (verify-autoboot.yml).
+# Kept for reference.
+#
+# on:
+#   workflow_dispatch:
+#     inputs:
+#       iso_url:
+#         description: 'URL of a prebuilt ISO to test. Leave blank to build fresh from source.'
+#         required: false
+#         type: string
+#       os:
+#         description: 'Target Windows family to build when iso_url is blank.'
+#         required: false
+#         type: choice
+#         options:
+#           - windows-server
+#           - windows-11
+#         default: windows-server
+#       build_id:
+#         description: 'Explicit UUP Dump build UUID (e.g. d31d956f-779c-4be6-835a-d5833f12d7b0). Blank = query newest by search.'
+#         required: false
+#         type: string
+#         default: ''
+#       edition:
+#         description: 'Edition(s) to download (comma-separated).'
+#         required: false
+#         type: string
+#         default: ''
+#       install_edition:
+#         description: 'Edition to install unattended (e.g. SERVERSTANDARD, ServerDatacenter, Enterprise). Blank = image index 1.'
+#         required: false
+#         type: string
+#         default: ''
+#       product_key:
+#         description: 'Setup product key for the answer file. Blank = auto GVLK matching the edition (recommended).'
+#         required: false
+#         type: string
+#         default: ''
+#       admin_password:
+#         description: 'Administrator password for the built image (build mode only).'
+#         required: false
+#         type: string
+#         default: 'Passw0rd!'
+#       boot_timeout_minutes:
+#         description: 'Boot-test deadline in minutes. Blank = auto (Server Core 20 / Server Desktop 25 / Windows 11 30).'
+#         required: false
+#         type: string
+#         default: ''
+#       year:
+#         description: 'Year label for the ISO name (blank = auto: 2022 for server / current year for win11).'
+#         required: false
+#         type: string
+#         default: ''
+#       s4:
+#         description: 'After the boot test passes, upload the validated ISO to MEGA S4 (private object).'
+#         required: false
+#         type: boolean
+#         default: false
+#       s4_endpoint:
+#         description: 'MEGA S4 endpoint (e.g. https://s3.eu-amsterdam-1.megas4.com). Blank = use the S4_ENDPOINT secret.'
+#         required: false
+#         type: string
+#         default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: false
+    name: Unit tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+  build:
+    if: false
+    name: Build ISO (Blacksmith Windows)
+    needs: test
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+  boot:
+    if: false
+    name: Boot test to desktop (Blacksmith Linux KVM)
+    needs: build
+    runs-on: blacksmith-16vcpu-ubuntu-2604
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+  publish-s4:
+    if: false
+    name: Publish ISO to MEGA S4
+    needs: [build, boot]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4

@@ -47,6 +47,11 @@ on:
           - windows-server
           - windows-11
         default: windows-server
+      search:
+        description: 'UUP Dump search query (e.g. "Server Preview" for Windows Server 2028). Blank = auto ("Windows 11" or "Windows Server").'
+        required: false
+        type: string
+        default: ''
       build_id:
         description: 'Explicit UUP Dump build UUID (e.g. d31d956f-779c-4be6-835a-d5833f12d7b0). Blank = query newest by search.'
         required: false
@@ -74,6 +79,11 @@ on:
         default: 'Passw0rd!'
       boot_timeout_minutes:
         description: 'Boot-test deadline in minutes. Blank = auto (Server Core 20 / Server Desktop 25 / Windows 11 30).'
+        required: false
+        type: string
+        default: ''
+      year:
+        description: 'Year label for the ISO name (blank = auto: 2022 for server / current year for win11).'
         required: false
         type: string
         default: ''
@@ -109,7 +119,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
-          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1','ci/test-publish-s4.ps1','ci/test-boot-nokeys.ps1') {
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1','ci/test-publish-s4.ps1','ci/test-config-and-naming.ps1','ci/test-boot-nokeys.ps1') {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
             Write-Host "$f parses OK"
           }
@@ -147,6 +157,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-publish-s4.ps1')
 
+      - name: Configuration mapping and ISO naming checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-config-and-naming.ps1')
+
       - name: Boot script sends no keypresses
         shell: pwsh
         run: |
@@ -154,9 +170,9 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-boot-nokeys.ps1')
 
   build:
-    name: Build ISO (Blacksmith Windows)
+    name: Build ISO (GitHub-hosted Windows)
     needs: test
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 180
     steps:
       - name: Checkout
@@ -168,6 +184,7 @@ jobs:
         env:
           ISO_URL: ${{ inputs.iso_url }}
           OS: ${{ inputs.os }}
+          SEARCH: ${{ inputs.search }}
           BUILD_ID: ${{ inputs.build_id }}
           EDITION: ${{ inputs.edition }}
           INSTALL_EDITION: ${{ inputs.install_edition }}
@@ -184,7 +201,7 @@ jobs:
           else {
             Write-Host 'Building ISO with buildall.ps1'
             $pw = ConvertTo-SecureString -String $env:ADMIN_PASSWORD -AsPlainText -Force
-            $search = if ($env:OS -eq 'windows-11') { 'Windows 11' } else { 'Windows Server' }
+            $search = if ($env:SEARCH) { $env:SEARCH } elseif ($env:OS -eq 'windows-11') { 'Windows 11' } else { 'Windows Server' }
             $installEdition = $env:INSTALL_EDITION
             $edition = $env:EDITION
 
@@ -200,14 +217,13 @@ jobs:
               if (-not $installEdition) {
                 $installEdition = 'Pro'
               }
-              # If Enterprise was requested for Windows 11, UUP Dump only provides
-              # Professional / Core packages. Map to Pro for reliable automated build & logon.
               if ($installEdition -match '(?i)enterprise') {
-                Write-Warning "Windows 11 retail UUP media provides Pro and Home; using Pro for unattended autologon."
-                $installEdition = 'Pro'
+                if (-not $edition) {
+                  $edition = 'PROFESSIONAL'
+                }
               }
               if ($edition -match '(?i)enterprise') {
-                Write-Warning "UUP Dump does not provide standalone Windows 11 Enterprise; using PROFESSIONAL."
+                Write-Host "UUP Dump downloads PROFESSIONAL package; Enterprise is created via virtual editions."
                 $edition = 'PROFESSIONAL'
               }
             }
@@ -216,6 +232,7 @@ jobs:
               OutputIso          = $isoPath
               AdminPassword      = $pw
               Search             = $search
+              OS                 = $env:OS
               WimCompression     = 'fast'
               SkipIntegrityCheck = $true
               MaxRetries         = 10
@@ -245,9 +262,9 @@ jobs:
           retention-days: 3
 
   boot:
-    name: Boot test to desktop (Blacksmith Linux KVM)
+    name: Boot test to desktop (GitHub-hosted Linux KVM)
     needs: build
-    runs-on: blacksmith-16vcpu-ubuntu-2604
+    runs-on: ubuntu-24.04-16core
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -346,8 +363,10 @@ jobs:
         shell: bash
         env:
           OS: ${{ inputs.os }}
+          SEARCH: ${{ inputs.search }}
           EDITION: ${{ inputs.edition }}
           INSTALL_EDITION: ${{ inputs.install_edition }}
+          INPUT_YEAR: ${{ inputs.year }}
         run: |
           set -euo pipefail
           ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
@@ -362,15 +381,28 @@ jobs:
           if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-11" ]; then
             TARGET_EDITION="pro"
           fi
-          if [ "$OS" = "windows-11" ] && [ "$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]')" = "enterprise" ]; then
-            TARGET_EDITION="pro"
-          fi
           if [ -z "$TARGET_EDITION" ]; then
             TARGET_EDITION="default"
           fi
           EDITION_SLUG="$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')"
 
-          S4_KEY="winuup/${OS}/${EDITION_SLUG}/final.iso"
+          YEAR="${INPUT_YEAR:-}"
+          if [ -z "$YEAR" ]; then
+            if [[ "$TARGET_EDITION" =~ (20[2-9][0-9]) ]]; then
+              YEAR="${BASH_REMATCH[1]}"
+            elif [[ "$SEARCH" =~ (20[2-9][0-9]) ]]; then
+              YEAR="${BASH_REMATCH[1]}"
+            elif [ "$OS" = "windows-server" ]; then
+              YEAR="2022"
+            else
+              YEAR="$(date -u +%Y)"
+            fi
+          fi
+
+          TIMESTAMP="$(date -u +%Y%m%d%H%M%S)"
+
+          # Keep all ISOs in the same folder in MEGA S4 with name win-edition-year-timestamp.iso
+          S4_KEY="winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso"
           SIZE_BYTES="$(stat -c %s "$ISO")"
           SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
           echo "sha256: $SHA256"
@@ -388,6 +420,8 @@ jobs:
             --arg install_edition "$INSTALL_EDITION" \
             --arg target_edition "$TARGET_EDITION" \
             --arg edition_slug "$EDITION_SLUG" \
+            --arg year "$YEAR" \
+            --arg timestamp "$TIMESTAMP" \
             --arg object_key "$S4_KEY" \
             --arg sha256 "$SHA256" \
             --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -396,6 +430,7 @@ jobs:
               repo: $repo, sha: $sha, ref: $ref, actor: $actor,
               os: $os, edition: $edition, install_edition: $install_edition,
               target_edition: $target_edition, edition_slug: $edition_slug,
+              year: $year, timestamp: $timestamp,
               object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
               validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)"}' \
             > "$METADATA_JSON"
@@ -403,6 +438,7 @@ jobs:
 
           {
             echo "S4_KEY=$S4_KEY"
+            echo "EDITION_SLUG=$EDITION_SLUG"
             echo "ISO_FILE=$ISO"
             echo "METADATA_JSON=$METADATA_JSON"
           } >> "$GITHUB_ENV"

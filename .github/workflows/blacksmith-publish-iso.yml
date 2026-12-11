@@ -1,0 +1,141 @@
+name: "[Disabled] Blacksmith - Publish existing ISO to MEGA S4"
+
+# Disabled: replaced by GitHub-hosted runner workflow (publish-iso.yml).
+# Kept for reference.
+#
+# on:
+#   workflow_dispatch:
+#     inputs:
+#       run_id:
+#         description: 'Run id that produced the final-iso artifact (e.g. 47462431648)'
+#         required: true
+#         type: string
+#       os:
+#         description: 'OS label for the object path (windows-server or windows-11)'
+#         required: false
+#         type: string
+#         default: 'windows-server'
+#       edition:
+#         description: 'Edition label (metadata only, optional)'
+#         required: false
+#         type: string
+#         default: ''
+#       year:
+#         description: 'Year label for the ISO name (blank = auto: 2022 for server / current year for win11).'
+#         required: false
+#         type: string
+#         default: ''
+#       s4_endpoint:
+#         description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret)'
+#         required: false
+#         type: string
+#         default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    if: false
+    name: Publish ISO to MEGA S4
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+      S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+      S4_BUCKET: ${{ secrets.S4_BUCKET }}
+      S4_ENDPOINT: ${{ secrets.S4_ENDPOINT || inputs.s4_endpoint }}
+      OS: ${{ inputs.os }}
+      EDITION: ${{ inputs.edition }}
+      INPUT_YEAR: ${{ inputs.year }}
+      SOURCE_RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download validated ISO from source run
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso
+          path: ${{ runner.temp }}/iso
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare object key and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
+
+          TARGET_EDITION="${EDITION:-}"
+          if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-server" ]; then
+            TARGET_EDITION="SERVERSTANDARD"
+          fi
+          if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-11" ]; then
+            TARGET_EDITION="pro"
+          fi
+          if [ -z "$TARGET_EDITION" ]; then
+            TARGET_EDITION="default"
+          fi
+          EDITION_SLUG="$(echo "$TARGET_EDITION" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')"
+
+          YEAR="${INPUT_YEAR:-}"
+          if [ -z "$YEAR" ]; then
+            if [[ "$TARGET_EDITION" =~ (20[2-9][0-9]) ]]; then
+              YEAR="${BASH_REMATCH[1]}"
+            elif [ "$OS" = "windows-server" ]; then
+              YEAR="2022"
+            else
+              YEAR="$(date -u +%Y)"
+            fi
+          fi
+
+          TIMESTAMP="$(date -u +%Y%m%d%H%M%S)"
+
+          S4_KEY="winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso"
+          SIZE_BYTES="$(stat -c %s "$ISO")"
+          SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
+          echo "sha256: $SHA256"
+
+          METADATA_JSON="$RUNNER_TEMP/metadata.json"
+          jq -n \
+            --arg run_id "$SOURCE_RUN_ID" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF_NAME" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg os "$OS" \
+            --arg edition "$EDITION" \
+            --arg target_edition "$TARGET_EDITION" \
+            --arg edition_slug "$EDITION_SLUG" \
+            --arg year "$YEAR" \
+            --arg timestamp "$TIMESTAMP" \
+            --arg object_key "$S4_KEY" \
+            --arg sha256 "$SHA256" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size_bytes "$SIZE_BYTES" \
+            '{created_at: $created_at, run_id: $run_id, run_url: $run_url,
+              repo: $repo, sha: $sha, ref: $ref, actor: $actor,
+              os: $os, edition: $edition,
+              target_edition: $target_edition, edition_slug: $edition_slug,
+              year: $year, timestamp: $timestamp,
+              object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
+              validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)",
+              republished: true}' \
+            > "$METADATA_JSON"
+          cat "$METADATA_JSON"
+
+          {
+            echo "S4_KEY=$S4_KEY"
+            echo "EDITION_SLUG=$EDITION_SLUG"
+            echo "ISO_FILE=$ISO"
+            echo "METADATA_JSON=$METADATA_JSON"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish ISO + metadata to MEGA S4
+        shell: bash
+        run: bash ci/publish-s4.sh
