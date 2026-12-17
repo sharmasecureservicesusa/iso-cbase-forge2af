@@ -11,9 +11,10 @@
       * ws22/ConvertConfig.ini has StartVirtual=0, CustomList=1
       * buildall.ps1 maps target OS to w11/ws22 settings folders
       * buildall.ps1 enforces AutoExit=1 and CustomList=1 for non-interactive conversion
-      * the converter configs skip in-pipeline update servicing (the operator
-        installs updates after the ISO boots) and skip the throwaway converter ISO
-      * buildall.ps1 bounds robocopy retries so a full disk fails fast
+      * the converter configs enable the full update/component set
+        (AddUpdates, Cleanup, NetFx3) for the final images
+      * buildall.ps1 bounds robocopy retries so a disk failure is visible
+      * the build job runs on the larger 300 GB SSD GitHub-hosted runner
       * S4_KEY in verify-autoboot.yml and publish-iso.yml formats as
         winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso (all ISOs in same folder)
       * publish-s4.sh enforces per-edition retention matching win-${EDITION_SLUG}-*.iso
@@ -79,17 +80,17 @@ Assert ($buildallText -match 'Set-ConvertConfigValue -Path \$convIni -Key ''Auto
 Assert ($buildallText -match 'Set-ConvertConfigValue -Path \$convIni -Key ''CustomList''\s+-Value ''1''') `
     'buildall.ps1 enforces CustomList=1 when CustomAppsList.txt exists'
 
-Write-Host '--- 2b. No in-pipeline update servicing / minimal conversion work ---'
-# Updates are installed on the deployed Windows after first boot, so the build
-# must not spend hours integrating LCUs into every install.wim image.
+Write-Host '--- 2b. Full update/component set and a runner with enough disk ---'
 foreach ($pair in @(@{ Name = 'w11'; Text = $w11IniContent }, @{ Name = 'ws22'; Text = $ws22IniContent })) {
-    Assert ($pair.Text -match 'AddUpdates\s*=\s*0') "$($pair.Name) AddUpdates=0"
-    Assert ($pair.Text -match 'Cleanup\s*=\s*0') "$($pair.Name) Cleanup=0"
-    Assert ($pair.Text -match 'NetFx3\s*=\s*0') "$($pair.Name) NetFx3=0"
-    Assert ($pair.Text -match 'SkipISO\s*=\s*1') "$($pair.Name) SkipISO=1 (mkiso rebuilds the media)"
+    Assert ($pair.Text -match 'AddUpdates\s*=\s*1') "$($pair.Name) AddUpdates=1"
+    Assert ($pair.Text -match 'Cleanup\s*=\s*1') "$($pair.Name) Cleanup=1"
+    Assert ($pair.Text -match 'NetFx3\s*=\s*1') "$($pair.Name) NetFx3=1"
+    Assert ($pair.Text -match 'SkipISO\s*=\s*0') "$($pair.Name) SkipISO=0"
 }
-# Moving the UUP set instead of duplicating ~16 GiB saves disk and copy time.
 $autobootYmlForConfig = Get-Content -LiteralPath (Join-Path $root '.github/workflows/verify-autoboot.yml') -Raw
+# Standard windows-2025 only has 14 GB SSD; UUP + converter + mkiso need far more.
+Assert ($autobootYmlForConfig -match 'runs-on:\s*win8c32gb300ssd') 'build job uses the 8-core/300 GB SSD larger runner'
+# Moving the UUP set instead of duplicating ~16 GiB saves disk and copy time.
 Assert ($autobootYmlForConfig -match "ConverterUupMode\s*=\s*'move'") 'workflow uses ConverterUupMode move'
 $robocopyRetries = [regex]::Matches($buildallText, '/R:2 /W:5').Count
 Assert ($robocopyRetries -ge 3) "all three robocopy calls bound retries (got $robocopyRetries)"

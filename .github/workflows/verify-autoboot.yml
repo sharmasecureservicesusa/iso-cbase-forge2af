@@ -178,7 +178,10 @@ jobs:
   build:
     name: Build ISO (GitHub-hosted Windows)
     needs: test
-    runs-on: windows-2025
+    # 8 vCPU / 32 GB / 300 GB SSD GitHub-hosted larger runner. A full UUP set
+    # (11-16 GiB), converter staging, 4-image update servicing and the rebuilt
+    # ISO peak well above the 14 GB SSD on standard windows-2025 runners.
+    runs-on: win8c32gb300ssd
     timeout-minutes: 180
     steps:
       - name: Checkout

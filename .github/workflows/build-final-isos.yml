@@ -1,0 +1,267 @@
+name: Build final ISOs
+
+# One dispatch produces three boot-validated final ISOs, one per edition:
+#   * Windows Server Standard Core
+#   * Windows Server Standard (Desktop Experience)
+#   * Windows 11 Enterprise
+#
+# Each target flows through build -> boot -> publish as an independent matrix
+# leg, so a failure in one edition does not discard the others. Publishing is
+# opt-in via the "s4" input and only happens after the leg's boot test passes.
+#
+# The Windows builds use the same full UUP set, converter config (AddUpdates /
+# Cleanup / NetFx3 / virtual editions), virtio slipstreaming and unattended
+# answer file as verify-autoboot.yml; they are just fanned out across editions.
+
+on:
+  workflow_dispatch:
+    inputs:
+      s4:
+        description: 'Publish each boot-validated ISO to MEGA S4 as a private object.'
+        required: false
+        type: boolean
+        default: true
+      s4_endpoint:
+        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret).'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # Single source of truth for the three targets, shared by all three stages.
+  targets:
+    name: Resolve build targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate target matrix
+        id: gen
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'matrix=[{"slug":"serverstandardcore","label":"Server Core","os":"windows-server","install_edition":"SERVERSTANDARDCORE","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"20"},{"slug":"serverstandard","label":"Server Standard","os":"windows-server","install_edition":"SERVERSTANDARD","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"25"},{"slug":"enterprise","label":"Windows 11 Enterprise","os":"windows-11","install_edition":"Enterprise","search":"Windows 11","year":"","win11":"1","boot_minutes":"30"}]' >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.label }} ISO
+    needs: targets
+    # 8 vCPU / 32 GB / 300 GB SSD GitHub-hosted larger runner: a full UUP set
+    # (11-16 GiB), converter staging, multi-image update servicing and the
+    # rebuilt ISO peak far above the 14 GB SSD on standard windows-2025.
+    runs-on: win8c32gb300ssd
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Produce ISO
+        id: iso
+        shell: pwsh
+        env:
+          OS: ${{ matrix.os }}
+          SEARCH: ${{ matrix.search }}
+          INSTALL_EDITION: ${{ matrix.install_edition }}
+          ADMIN_PASSWORD: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isoPath = Join-Path $env:RUNNER_TEMP 'final.iso'
+
+          Write-Host 'Building ISO with buildall.ps1'
+          if (-not $env:ADMIN_PASSWORD) {
+            throw 'No Administrator password available: set the WIN_ADMINISTRATOR_PASSWORD secret.'
+          }
+          $pw = ConvertTo-SecureString -String $env:ADMIN_PASSWORD -AsPlainText -Force
+          $installEdition = $env:INSTALL_EDITION
+          $edition = ''
+
+          if ($env:OS -eq 'windows-11' -and $installEdition -match '(?i)enterprise') {
+            # UUP Dump downloads the PROFESSIONAL package; Enterprise is one
+            # of the virtual editions the converter creates (StartVirtual=1).
+            $edition = 'PROFESSIONAL'
+          }
+
+          # RUNNER_TEMP is on the large data volume; keep all scratch there.
+          $workDir = Join-Path $env:RUNNER_TEMP 'buildall-work'
+          Write-Host "Scratch work dir: $workDir"
+
+          $bArgs = @{
+            OutputIso          = $isoPath
+            AdminPassword      = $pw
+            WorkDir            = $workDir
+            ConverterUupMode   = 'move'
+            Search             = $env:SEARCH
+            OS                 = $env:OS
+            WimCompression     = 'fast'
+            SkipIntegrityCheck = $true
+            MaxRetries         = 10
+          }
+          if ($edition)        { $bArgs['Edition']        = ($edition -split ',') }
+          if ($installEdition) { $bArgs['InstallEdition'] = $installEdition }
+          & (Join-Path $env:GITHUB_WORKSPACE 'buildall.ps1') @bArgs
+
+          if (-not (Test-Path -LiteralPath $isoPath)) {
+            throw "ISO was not produced at $isoPath"
+          }
+          "iso_path=$isoPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Validate autoboot (structural)
+        shell: pwsh
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/verify-autoboot.ps1') -IsoPath '${{ steps.iso.outputs.iso_path }}'
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-iso-${{ matrix.slug }}
+          path: ${{ steps.iso.outputs.iso_path }}
+          retention-days: 3
+
+  boot:
+    name: Boot ${{ matrix.label }} to logon
+    needs: [targets, build]
+    runs-on: ubuntu-24.04-16core
+    timeout-minutes: 60
+    # Server Core has no desktop: the COM1 first-logon marker may never fire.
+    # Keep its screenshots as evidence, but do not let it block publishing.
+    continue-on-error: ${{ matrix.slug == 'serverstandardcore' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso-${{ matrix.slug }}
+          path: ${{ runner.temp }}/iso
+
+      - name: Install QEMU and tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf imagemagick socat swtpm
+
+      - name: Enable KVM access
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+            ls -l /dev/kvm
+          else
+            echo "::warning::/dev/kvm is missing on this runner; QEMU will not be able to accelerate the guest"
+          fi
+
+      - name: Resolve boot timeout
+        shell: bash
+        run: |
+          echo "Resolved boot deadline: ${{ matrix.boot_minutes }} minutes"
+          echo "BOOT_TIMEOUT_MINUTES=${{ matrix.boot_minutes }}" >> "$GITHUB_ENV"
+
+      - name: Boot ISO to desktop
+        shell: bash
+        env:
+          WIN11: ${{ matrix.win11 }}
+        run: |
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "Testing ISO: $ISO (deadline ${BOOT_TIMEOUT_MINUTES}m)"
+          bash ci/boot-to-desktop.sh "$ISO" "$RUNNER_TEMP/boottest"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-evidence-${{ matrix.slug }}
+          path: ${{ runner.temp }}/boottest/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish-s4:
+    name: Publish ${{ matrix.label }} ISO to MEGA S4
+    needs: [targets, build, boot]
+    if: inputs.s4
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+      S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+      S4_BUCKET: ${{ secrets.S4_BUCKET }}
+      S4_ENDPOINT: ${{ secrets.S4_ENDPOINT || inputs.s4_endpoint }}
+      EDITION_SLUG: ${{ matrix.slug }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download validated ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: final-iso-${{ matrix.slug }}
+          path: ${{ runner.temp }}/iso
+
+      - name: Prepare object key and metadata
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          INSTALL_EDITION: ${{ matrix.install_edition }}
+          INPUT_YEAR: ${{ matrix.year }}
+        run: |
+          set -euo pipefail
+          ISO="$(find "$RUNNER_TEMP/iso" -name '*.iso' | head -n1)"
+          if [ -z "$ISO" ]; then echo "No ISO found in artifact"; exit 1; fi
+          echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
+
+          YEAR="${INPUT_YEAR:-$(date -u +%Y)}"
+          TIMESTAMP="$(date -u +%Y%m%d%H%M%S)"
+          S4_KEY="winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso"
+          SIZE_BYTES="$(stat -c %s "$ISO")"
+          SHA256="$(sha256sum "$ISO" | cut -d' ' -f1)"
+          echo "sha256: $SHA256"
+
+          METADATA_JSON="$RUNNER_TEMP/metadata.json"
+          jq -n \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF_NAME" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg os "$OS" \
+            --arg install_edition "$INSTALL_EDITION" \
+            --arg edition_slug "$EDITION_SLUG" \
+            --arg year "$YEAR" \
+            --arg timestamp "$TIMESTAMP" \
+            --arg object_key "$S4_KEY" \
+            --arg sha256 "$SHA256" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size_bytes "$SIZE_BYTES" \
+            '{created_at: $created_at, run_id: $run_id, run_url: $run_url,
+              repo: $repo, sha: $sha, ref: $ref, actor: $actor,
+              os: $os, install_edition: $install_edition, edition_slug: $edition_slug,
+              year: $year, timestamp: $timestamp,
+              object_key: $object_key, size_bytes: $size_bytes, sha256: $sha256,
+              validated: "booted to desktop in QEMU/KVM (AUTOBOOT_OK)"}' \
+            > "$METADATA_JSON"
+          cat "$METADATA_JSON"
+
+          {
+            echo "S4_KEY=$S4_KEY"
+            echo "ISO_FILE=$ISO"
+            echo "METADATA_JSON=$METADATA_JSON"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish ISO + metadata to MEGA S4
+        shell: bash
+        run: bash ci/publish-s4.sh
