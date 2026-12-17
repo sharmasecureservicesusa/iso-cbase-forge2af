@@ -6,8 +6,10 @@ name: Build final ISOs
 #   * Windows 11 Enterprise
 #
 # Each target flows through build -> boot -> publish as an independent matrix
-# leg, so a failure in one edition does not discard the others. Publishing is
-# opt-in via the "s4" input and only happens after the leg's boot test passes.
+# leg. A "gate" job filters the matrix down to the legs whose build succeeded,
+# because GitHub treats needs: build as failed when ANY matrix leg fails - that
+# would skip boot and publish for the good ISOs too. Publishing is opt-in via
+# the "s4" input and only happens after the leg's boot test passes.
 #
 # The Windows builds use the same full UUP set, converter config (AddUpdates /
 # Cleanup / NetFx3 / virtual editions), virtio slipstreaming and unattended
@@ -123,9 +125,42 @@ jobs:
           path: ${{ steps.iso.outputs.iso_path }}
           retention-days: 3
 
+  # needs.build.result is failure if any matrix leg failed, which would otherwise
+  # skip boot/publish for every edition. Filter to the legs that produced an ISO.
+  gate:
+    name: Resolve successful builds
+    needs: [targets, build]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.filter.outputs.matrix }}
+    steps:
+      - name: Filter to built ISOs
+        id: filter
+        shell: bash
+        env:
+          ALL_TARGETS: ${{ needs.targets.outputs.matrix }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # An artifact only exists for a leg whose build completed. Query this
+          # run's artifacts so a crashed leg cannot hold the good ISOs hostage.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[].name' \
+            | sed -n 's/^final-iso-//p' > "$RUNNER_TEMP/built-slugs.txt"
+          cat "$RUNNER_TEMP/built-slugs.txt"
+          BUILT=$(jq -R -s 'split("\n") | map(select(length>0))' < "$RUNNER_TEMP/built-slugs.txt")
+          MATRIX=$(jq -c --argjson all "$ALL_TARGETS" --argjson built "$BUILT" \
+            '[ $all[] | select(.slug as $s | $built | index($s)) ]' -n)
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
   boot:
     name: Boot ${{ matrix.label }} to logon
-    needs: [targets, build]
+    # Deliberately does NOT list build: a failed leg in that matrix would skip
+    # this job for every edition. gate (always()) already depends on build and
+    # only emits legs whose ISO artifact exists.
+    needs: [targets, gate]
+    if: needs.gate.outputs.matrix != '[]'
     runs-on: ubuntu-24.04-16core
     timeout-minutes: 60
     # Server Core has no desktop: the COM1 first-logon marker may never fire.
@@ -134,7 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+        include: ${{ fromJSON(needs.gate.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -186,15 +221,15 @@ jobs:
 
   publish-s4:
     name: Publish ${{ matrix.label }} ISO to MEGA S4
-    needs: [targets, build, boot]
-    if: inputs.s4
+    needs: [targets, gate, boot]
+    if: inputs.s4 && needs.gate.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+        include: ${{ fromJSON(needs.gate.outputs.matrix) }}
     env:
       S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
       S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}

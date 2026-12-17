@@ -22,7 +22,12 @@ on:
         type: string
         default: 'windows-server'
       edition:
-        description: 'Edition label (metadata only, optional)'
+        description: 'Edition label for the object name (e.g. serverstandardcore, enterprise). Blank = derive from os/edition.'
+        required: false
+        type: string
+        default: ''
+      artifact:
+        description: 'Artifact name in the source run (blank = final-iso).'
         required: false
         type: string
         default: ''
@@ -55,6 +60,7 @@ jobs:
       EDITION: ${{ inputs.edition }}
       INPUT_YEAR: ${{ inputs.year }}
       SOURCE_RUN_ID: ${{ inputs.run_id }}
+      ARTIFACT_NAME: ${{ inputs.artifact }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -62,7 +68,7 @@ jobs:
       - name: Download validated ISO from source run
         uses: actions/download-artifact@v4
         with:
-          name: final-iso
+          name: ${{ inputs.artifact || 'final-iso' }}
           path: ${{ runner.temp }}/iso
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
@@ -76,6 +82,9 @@ jobs:
           echo "ISO: $ISO ($(stat -c %s "$ISO") bytes)"
 
           TARGET_EDITION="${EDITION:-}"
+          if [ -z "$TARGET_EDITION" ] && [ -n "${ARTIFACT_NAME:-}" ]; then
+            TARGET_EDITION="${ARTIFACT_NAME#final-iso-}"
+          fi
           if [ -z "$TARGET_EDITION" ] && [ "$OS" = "windows-server" ]; then
             TARGET_EDITION="SERVERSTANDARD"
           fi
