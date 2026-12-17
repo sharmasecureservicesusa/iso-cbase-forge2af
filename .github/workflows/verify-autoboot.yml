@@ -240,9 +240,18 @@ jobs:
               }
             }
 
+            # GitHub-hosted Windows runners have a small C: volume; the UUP
+            # file set plus the converter's virtual editions overflow it and
+            # the runner dies with "There is not enough space on the disk".
+            # RUNNER_TEMP lives on the larger D: volume (where checkout and
+            # the final ISO already go), so keep all scratch work there.
+            $workDir = Join-Path $env:RUNNER_TEMP 'buildall-work'
+            Write-Host "Scratch work dir: $workDir"
+
             $bArgs = @{
               OutputIso          = $isoPath
               AdminPassword      = $pw
+              WorkDir            = $workDir
               Search             = $search
               OS                 = $env:OS
               WimCompression     = 'fast'
