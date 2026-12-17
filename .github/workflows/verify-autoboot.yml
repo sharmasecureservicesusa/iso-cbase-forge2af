@@ -252,6 +252,7 @@ jobs:
               OutputIso          = $isoPath
               AdminPassword      = $pw
               WorkDir            = $workDir
+              ConverterUupMode   = 'move'
               Search             = $search
               OS                 = $env:OS
               WimCompression     = 'fast'

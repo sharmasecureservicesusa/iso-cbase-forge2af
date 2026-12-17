@@ -11,6 +11,9 @@
       * ws22/ConvertConfig.ini has StartVirtual=0, CustomList=1
       * buildall.ps1 maps target OS to w11/ws22 settings folders
       * buildall.ps1 enforces AutoExit=1 and CustomList=1 for non-interactive conversion
+      * the converter configs skip in-pipeline update servicing (the operator
+        installs updates after the ISO boots) and skip the throwaway converter ISO
+      * buildall.ps1 bounds robocopy retries so a full disk fails fast
       * S4_KEY in verify-autoboot.yml and publish-iso.yml formats as
         winuup/win-${EDITION_SLUG}-${YEAR}-${TIMESTAMP}.iso (all ISOs in same folder)
       * publish-s4.sh enforces per-edition retention matching win-${EDITION_SLUG}-*.iso
@@ -75,6 +78,21 @@ Assert ($buildallText -match 'Set-ConvertConfigValue -Path \$convIni -Key ''Auto
     'buildall.ps1 enforces AutoExit=1'
 Assert ($buildallText -match 'Set-ConvertConfigValue -Path \$convIni -Key ''CustomList''\s+-Value ''1''') `
     'buildall.ps1 enforces CustomList=1 when CustomAppsList.txt exists'
+
+Write-Host '--- 2b. No in-pipeline update servicing / minimal conversion work ---'
+# Updates are installed on the deployed Windows after first boot, so the build
+# must not spend hours integrating LCUs into every install.wim image.
+foreach ($pair in @(@{ Name = 'w11'; Text = $w11IniContent }, @{ Name = 'ws22'; Text = $ws22IniContent })) {
+    Assert ($pair.Text -match 'AddUpdates\s*=\s*0') "$($pair.Name) AddUpdates=0"
+    Assert ($pair.Text -match 'Cleanup\s*=\s*0') "$($pair.Name) Cleanup=0"
+    Assert ($pair.Text -match 'NetFx3\s*=\s*0') "$($pair.Name) NetFx3=0"
+    Assert ($pair.Text -match 'SkipISO\s*=\s*1') "$($pair.Name) SkipISO=1 (mkiso rebuilds the media)"
+}
+# Moving the UUP set instead of duplicating ~16 GiB saves disk and copy time.
+$autobootYmlForConfig = Get-Content -LiteralPath (Join-Path $root '.github/workflows/verify-autoboot.yml') -Raw
+Assert ($autobootYmlForConfig -match "ConverterUupMode\s*=\s*'move'") 'workflow uses ConverterUupMode move'
+$robocopyRetries = [regex]::Matches($buildallText, '/R:2 /W:5').Count
+Assert ($robocopyRetries -ge 3) "all three robocopy calls bound retries (got $robocopyRetries)"
 
 Write-Host '--- 3. S4 object storage naming: win-edition-year-timestamp.iso in same folder ---'
 $autobootYml = Get-Content -LiteralPath (Join-Path $root '.github/workflows/verify-autoboot.yml') -Raw

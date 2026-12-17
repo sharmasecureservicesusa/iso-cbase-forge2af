@@ -555,7 +555,9 @@ elseif ($convScript -match 'convert-UUP\.cmd$') {
             Write-Host "To  : $uupStage"
             if (Test-Path -LiteralPath $uupStage) { Remove-Item -LiteralPath $uupStage -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $uupStage | Out-Null
-            & robocopy $UupDir $uupStage /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+            # /R:/W: bound the retries: robocopy defaults to /R:1000000 /W:30,
+            # which on a full disk retries forever with all output suppressed.
+            & robocopy $UupDir $uupStage /E /NFL /NDL /NJH /NJS /NP /MT:8 /R:2 /W:5 | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
         }
         'move' {
@@ -565,7 +567,7 @@ elseif ($convScript -match 'convert-UUP\.cmd$') {
             Write-Host "To  : $uupStage"
             if (Test-Path -LiteralPath $uupStage) { Remove-Item -LiteralPath $uupStage -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $uupStage | Out-Null
-            & robocopy $UupDir $uupStage /E /MOVE /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+            & robocopy $UupDir $uupStage /E /MOVE /NFL /NDL /NJH /NJS /NP /MT:8 /R:2 /W:5 | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "robocopy move of UUP files failed (exit $LASTEXITCODE)." }
         }
         default {
@@ -609,7 +611,7 @@ else {
     Write-Host '=== Step 3a: merging UUP files into converter dir ===' -ForegroundColor Yellow
     Write-Host "From: $UupDir"
     Write-Host "To  : $convDir"
-    & robocopy $UupDir $convDir /E /NFL /NDL /NJH /NJS /NP /MT:8 | Out-Null
+    & robocopy $UupDir $convDir /E /NFL /NDL /NJH /NJS /NP /MT:8 /R:2 /W:5 | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy of UUP files failed (exit $LASTEXITCODE)." }
 
     $convArgLine = Format-ArgLine @('/c', (Split-Path -Leaf $convScript))
