@@ -122,12 +122,13 @@
     ISO so Windows Setup applies it automatically. If omitted, a built-in answer
     file is generated: it accepts the EULA, wipes disk 0 with a UEFI GPT layout,
     installs the first edition of the resulting image, and runs OOBE hands-off.
-    Pair with -AdminPassword to set the local Administrator password (a default
-    of 'Passw0rd!' is used when -AdminPassword is not supplied).
+    -AdminPassword is required for this built-in answer file; there is no
+    hardcoded fallback password.
 
 .PARAMETER AdminPassword
     SecureString password for the built-in autounattend.xml's local
-    Administrator account. Only used when -Unattend is not supplied.
+    Administrator account, i.e. the account that auto-logs on to the desktop.
+    Only used when -Unattend is not supplied.
 
 .EXAMPLE
     .\mkiso.ps1 -SourcePath D:\ServerISO -OutputIso D:\WinServer-virtio.iso `
@@ -879,6 +880,10 @@ function New-AutounattendXml {
         [string]$AdminPassword,
         [string]$ProductKey = ''
     )
+    # The password is plaintext in the answer file, so it must be XML-escaped:
+    # a real password containing & < > " or ' would otherwise corrupt the
+    # document and break AdministratorPassword / AutoLogon for every edition.
+    $adminPasswordXml = [System.Security.SecurityElement]::Escape($AdminPassword)
     $productKeyXml = if ($ProductKey) {
         @"
           <ProductKey>
@@ -979,7 +984,7 @@ $productKeyXml
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <UserAccounts>
         <AdministratorPassword>
-          <Value>$AdminPassword</Value>
+          <Value>$adminPasswordXml</Value>
           <PlainText>true</PlainText>
         </AdministratorPassword>
       </UserAccounts>
@@ -998,7 +1003,7 @@ $productKeyXml
         <LogonCount>1</LogonCount>
         <Username>Administrator</Username>
         <Password>
-          <Value>$AdminPassword</Value>
+          <Value>$adminPasswordXml</Value>
           <PlainText>true</PlainText>
         </Password>
       </AutoLogon>
@@ -1137,12 +1142,15 @@ else {
         Format-ImageInfoTable -Rows $rows
     }
 
-    $plainPw = if ($AdminPassword) {
-        [System.Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($AdminPassword))
-    } else {
-        Write-Warning "No -AdminPassword supplied; built-in autounattend.xml will use the default password 'Passw0rd!'."
-        'Passw0rd!'
+    # No hardcoded fallback: the desktop logon password must come from an
+    # explicit source (the WIN_ADMINISTRATOR_PASSWORD secret in CI).
+    if (-not $AdminPassword) {
+        throw 'No -AdminPassword supplied. Provide the Administrator password used for desktop auto-logon (the WIN_ADMINISTRATOR_PASSWORD secret in CI); there is no default password.'
+    }
+    $plainPw = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($AdminPassword))
+    if (-not $plainPw) {
+        throw 'The supplied -AdminPassword is empty. Provide a non-empty Administrator password (the WIN_ADMINISTRATOR_PASSWORD secret in CI).'
     }
 
     # Resolve the setup product key. An explicit -ProductKey wins; otherwise a

@@ -73,10 +73,10 @@ on:
         type: string
         default: ''
       admin_password:
-        description: 'Administrator password for the built image (build mode only).'
+        description: 'Override for the WIN_ADMINISTRATOR_PASSWORD secret. Leave blank to use the secret (build mode only).'
         required: false
         type: string
-        default: 'Passw0rd!'
+        default: ''
       boot_timeout_minutes:
         description: 'Boot-test deadline in minutes. Blank = auto (Server Core 20 / Server Desktop 25 / Windows 11 30).'
         required: false
@@ -119,7 +119,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
-          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1','ci/test-publish-s4.ps1','ci/test-config-and-naming.ps1','ci/test-boot-nokeys.ps1') {
+          foreach ($f in 'buildall.ps1','mkiso.ps1','dluup.ps1','ci/verify-autoboot.ps1','ci/test-7z-extract.ps1','ci/test-dism-multi-export.ps1','ci/test-install-index-resolution.ps1','ci/test-unattend-xml.ps1','ci/test-uup-build-filter.ps1','ci/test-publish-s4.ps1','ci/test-config-and-naming.ps1','ci/test-boot-nokeys.ps1','ci/test-admin-password.ps1') {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$null)
             Write-Host "$f parses OK"
           }
@@ -169,6 +169,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-boot-nokeys.ps1')
 
+      - name: Administrator password comes from the secret
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'ci/test-admin-password.ps1')
+
   build:
     name: Build ISO (GitHub-hosted Windows)
     needs: test
@@ -189,7 +195,7 @@ jobs:
           EDITION: ${{ inputs.edition }}
           INSTALL_EDITION: ${{ inputs.install_edition }}
           PRODUCT_KEY: ${{ inputs.product_key }}
-          ADMIN_PASSWORD: ${{ inputs.admin_password }}
+          ADMIN_PASSWORD: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD || inputs.admin_password }}
         run: |
           $ErrorActionPreference = 'Stop'
           $isoPath = Join-Path $env:RUNNER_TEMP 'final.iso'
@@ -200,6 +206,12 @@ jobs:
           }
           else {
             Write-Host 'Building ISO with buildall.ps1'
+            # One password for every edition: the secret (or an explicit input
+            # override) drives the Administrator account that auto-logs on.
+            # Never fall back to a hardcoded password.
+            if (-not $env:ADMIN_PASSWORD) {
+              throw 'No Administrator password available: set the WIN_ADMINISTRATOR_PASSWORD repository secret (or pass the admin_password input).'
+            }
             $pw = ConvertTo-SecureString -String $env:ADMIN_PASSWORD -AsPlainText -Force
             $search = if ($env:SEARCH) { $env:SEARCH } elseif ($env:OS -eq 'windows-11') { 'Windows 11' } else { 'Windows Server' }
             $installEdition = $env:INSTALL_EDITION

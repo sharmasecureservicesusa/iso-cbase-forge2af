@@ -12,6 +12,8 @@
       * AcceptEula / WillWipeDisk              (no prompts, disk 0 wiped)
       * /IMAGE/INDEX                            (the resolved edition)
       * AutoLogon Enabled                      (auto-logon to the desktop)
+      * AdministratorPassword / AutoLogon Password both carry the supplied
+        password, XML-escaped so real secrets survive (all editions)
       * FirstLogonCommands writing AUTOBOOT_OK  (the boot test's COM1 signal)
 
     No image, hypervisor or download required.
@@ -102,6 +104,38 @@ if ($doc) {
     $autoLogon = Get-LocalNode -Doc $doc -LocalName 'AutoLogon'
     $enabled = if ($autoLogon) { $autoLogon.SelectSingleNode("*[local-name()='Enabled']") } else { $null }
     Assert ($null -ne $enabled -and $enabled.InnerText -eq 'true') 'AutoLogon/Enabled=true'
+
+    # The password must reach BOTH the Administrator account and the auto-logon
+    # credentials, otherwise the install succeeds but nobody reaches a desktop.
+    $adminPwNode = $doc.SelectSingleNode("//*[local-name()='AdministratorPassword']/*[local-name()='Value']")
+    $autoPwNode  = $doc.SelectSingleNode("//*[local-name()='AutoLogon']/*[local-name()='Password']/*[local-name()='Value']")
+    $usernameNode = if ($autoLogon) { $autoLogon.SelectSingleNode("*[local-name()='Username']") } else { $null }
+    Assert ($null -ne $usernameNode -and $usernameNode.InnerText -eq 'Administrator') `
+        'AutoLogon logs on as the built-in Administrator account'
+    Assert ($null -ne $adminPwNode -and $adminPwNode.InnerText -eq 'Passw0rd!') `
+        'AdministratorPassword/Value carries the supplied password'
+    Assert ($null -ne $autoPwNode -and $autoPwNode.InnerText -eq 'Passw0rd!') `
+        'AutoLogon/Password/Value carries the same password'
+
+    # A real secret can contain XML metacharacters. It must be escaped on the
+    # way in and decode back to the identical plaintext in both places.
+    $special = 'P&ss<w0>rd"Q'
+    $docSpecial = $null
+    try {
+        $docSpecial = [xml](New-AutounattendXml -ImageIndex 2 -AdminPassword $special)
+        Assert $true 'special-character password produces well-formed XML'
+    }
+    catch {
+        Assert $false "special-character password produces well-formed XML ($($_.Exception.Message))"
+    }
+    if ($docSpecial) {
+        $specialAdmin = $docSpecial.SelectSingleNode("//*[local-name()='AdministratorPassword']/*[local-name()='Value']")
+        $specialAuto  = $docSpecial.SelectSingleNode("//*[local-name()='AutoLogon']/*[local-name()='Password']/*[local-name()='Value']")
+        Assert ($null -ne $specialAdmin -and $specialAdmin.InnerText -eq $special) `
+            'AdministratorPassword preserves special characters'
+        Assert ($null -ne $specialAuto -and $specialAuto.InnerText -eq $special) `
+            'AutoLogon/Password preserves special characters'
+    }
 
     $firstLogon = Get-LocalNode -Doc $doc -LocalName 'FirstLogonCommands'
     Assert ($null -ne $firstLogon) 'FirstLogonCommands present'
