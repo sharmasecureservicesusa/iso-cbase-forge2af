@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ''
+      targets:
+        description: 'Comma-separated edition slugs to build (blank = all three: serverstandardcore, serverstandard, enterprise).'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -43,9 +48,23 @@ jobs:
       - name: Generate target matrix
         id: gen
         shell: bash
+        env:
+          REQUESTED: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          echo 'matrix=[{"slug":"serverstandardcore","label":"Server Core","os":"windows-server","install_edition":"SERVERSTANDARDCORE","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"20"},{"slug":"serverstandard","label":"Server Standard","os":"windows-server","install_edition":"SERVERSTANDARD","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"25"},{"slug":"enterprise","label":"Windows 11 Enterprise","os":"windows-11","install_edition":"Enterprise","search":"Windows 11","year":"","win11":"1","boot_minutes":"30"}]' >> "$GITHUB_OUTPUT"
+          ALL='[{"slug":"serverstandardcore","label":"Server Core","os":"windows-server","install_edition":"SERVERSTANDARDCORE","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"20"},{"slug":"serverstandard","label":"Server Standard","os":"windows-server","install_edition":"SERVERSTANDARD","search":"Windows Server","year":"2022","win11":"0","boot_minutes":"25"},{"slug":"enterprise","label":"Windows 11 Enterprise","os":"windows-11","install_edition":"Enterprise","search":"Windows 11","year":"","win11":"1","boot_minutes":"30"}]'
+          if [ -z "${REQUESTED//[[:space:]]/}" ]; then
+            MATRIX="$ALL"
+          else
+            WANTED=$(printf '%s' "$REQUESTED" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R -s 'split("\n") | map(select(length>0))')
+            MATRIX=$(jq -c --argjson all "$ALL" --argjson wanted "$WANTED" \
+              '[ $all[] | select(.slug as $s | $wanted | index($s)) ]' -n)
+            if [ "$MATRIX" = "[]" ]; then
+              echo "::error::No matching targets for '$REQUESTED' (expected serverstandardcore, serverstandard, enterprise)"
+              exit 1
+            fi
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.label }} ISO
