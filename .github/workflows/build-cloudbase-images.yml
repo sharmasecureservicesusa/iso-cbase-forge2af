@@ -188,6 +188,8 @@ jobs:
       - name: Build generalized image
         working-directory: packer
         env:
+          PACKER_LOG: '1'
+          PACKER_LOG_PATH: ${{ runner.temp }}/packer.log
           PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
           PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
           PKR_VAR_output_directory: ${{ runner.temp }}/packer-output
@@ -264,11 +266,27 @@ jobs:
             --s3-chunk-size 64M --transfers 1 --checkers 1
           echo "Uploaded s3://$S4_BUCKET/$S4_KEY"
 
+      - name: Capture guest diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          echo '=== Packer QEMU command ==='
+          grep -E 'qemu-system-x86|Executing:|Starting VM' "$RUNNER_TEMP/packer.log" | tail -20
+          echo '=== Packer log tail ==='
+          tail -60 "$RUNNER_TEMP/packer.log"
+          echo '=== Serial log tail ==='
+          tail -c 4000 "$RUNNER_TEMP/packer-output/serial.log" 2>/dev/null
+          echo '=== Output directory ==='
+          ls -laR "$RUNNER_TEMP/packer-output" 2>/dev/null | head -60
+
       - name: Upload build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: cloudbase-diagnostics-${{ matrix.slug }}
-          path: ${{ runner.temp }}/packer-output/serial.log
+          path: |
+            ${{ runner.temp }}/packer.log
+            ${{ runner.temp }}/packer-output/serial.log
           if-no-files-found: ignore
           retention-days: 7
