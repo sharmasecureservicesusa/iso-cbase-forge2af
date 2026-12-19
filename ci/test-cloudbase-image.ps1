@@ -89,7 +89,7 @@ Write-Host '--- 4b. Packer can reach the guest (WinRM answer-file override) ---'
 # answer file, preserving /IMAGE/INDEX, ProductKey and password.
 Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM into the ISO answer file'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
-Assert ($hcl -match 'cd_files') 'Packer mounts the overriding answer-file CD'
+Assert ($hcl -match 'floppy_files') 'Packer mounts the overriding answer file on the floppy (Setup searches A: first)'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.

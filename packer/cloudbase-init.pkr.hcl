@@ -160,11 +160,11 @@ source "qemu" "windows" {
   winrm_use_ntlm = false
   winrm_timeout  = "45m"
 
-  # Windows Setup prefers \autounattend.xml on removable media over the one
-  # on the ISO. This override keeps the ISO's unattended install and adds a
-  # FirstLogonCommand that enables WinRM for Packer's communicator.
-  cd_files = ["${path.root}/http/autounattend.xml"]
-  cd_label = "WINUUP"
+  # Windows Setup searches removable media (A:) for \autounattend.xml before
+  # the ISO, and applies it to the install. A second IDE CD is not treated as
+  # removable media, so cd_files alone never enabled WinRM. Put the overriding
+  # answer file on the floppy, where Setup's implicit search will find it.
+  floppy_files = ["${path.root}/http/autounattend.xml"]
 
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
   # Packer invokes this over WinRM at the end of the build.
