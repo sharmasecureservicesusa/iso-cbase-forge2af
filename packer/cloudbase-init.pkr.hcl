@@ -93,6 +93,16 @@ variable "s4_endpoint" {
   default = ""
 }
 
+variable "ovmf_code" {
+  type    = string
+  default = "/usr/share/OVMF/OVMF_CODE_4M.fd"
+}
+
+variable "ovmf_vars" {
+  type    = string
+  default = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+}
+
 source "qemu" "windows" {
   iso_url          = var.iso_path
   iso_checksum     = var.iso_checksum
@@ -111,8 +121,8 @@ source "qemu" "windows" {
   # UEFI, matching how the ISO was built (efisys_noprompt.bin). Win11 needs
   # the Secure Boot / MS-key OVMF variant and a TPM 2.0 device.
   efi_boot          = true
-  efi_firmware_code = "/usr/share/OVMF/OVMF_CODE_4M.fd"
-  efi_firmware_vars = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+  efi_firmware_code = var.ovmf_code
+  efi_firmware_vars = var.ovmf_vars
   efi_drop_efivars  = true
   vtpm              = var.win11
 

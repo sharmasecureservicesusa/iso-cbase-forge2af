@@ -95,6 +95,12 @@ Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer W
 # Setup never starts and the serial log stays empty.
 Assert ($hcl -match '-boot", "order=d') 'QEMU is forced to boot from the install ISO CD'
 Assert ($hcl -match 'tpm-tis,tpmdev=tpm0') 'Win11 leg gets a TPM 2.0 device'
+# The guest screenshot showed Setup stopping at "The PC must support Secure
+# Boot" because the plain OVMF_CODE_4M.fd was used for Win11.
+Assert ($workflow -match 'OVMF_CODE_4M\.secboot\.ms|OVMF_CODE_4M\.ms') 'workflow selects a Secure Boot OVMF variant for Windows 11'
+Assert ($workflow -match 'steps\.ovmf\.outputs\.code') 'detected OVMF code is passed to Packer'
+Assert ($hcl -match 'efi_firmware_code\s*=\s*var\.ovmf_code') 'HCL uses the selected OVMF code'
+Assert ($workflow -match 'guest-\*\.png') 'guest console screenshots are captured on failure'
 Assert ($hcl -notmatch '\.EFIFirmwareCode|\.VNCDisplay') 'no unsupported qemuargs template variables'
 $inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to-unattend.ps1') -Raw
 Assert ($inject -match 'Enable-PSRemoting') 'injected command enables PSRemoting'

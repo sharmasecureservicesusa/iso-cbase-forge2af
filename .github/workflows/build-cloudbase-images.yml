@@ -156,6 +156,33 @@ jobs:
             --s3-chunk-size 64M --transfers 1 --checkers 1
           stat -c 'Downloaded %n (%s bytes)' "$RUNNER_TEMP/iso/source.iso"
 
+      - name: Select OVMF firmware (Secure Boot for Windows 11)
+        id: ovmf
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Windows 11 Setup hard-fails with "The PC must support Secure Boot"
+          # unless the MS-key Secure Boot OVMF variant is used. Code and VARS
+          # must be the same variant (see ci/boot-to-desktop.sh).
+          if [[ "${{ matrix.name }}" == *enterprise* || "${{ matrix.name }}" == *pro* ]]; then
+            for stem in OVMF_CODE_4M.secboot.ms OVMF_CODE_4M.ms OVMF_CODE.secboot.ms OVMF_CODE.ms; do
+              code="/usr/share/OVMF/${stem}.fd"
+              varsf="/usr/share/OVMF/${stem/OVMF_CODE/OVMF_VARS}.fd"
+              if [ -f "$code" ] && [ -f "$varsf" ]; then
+                echo "Using Secure Boot OVMF: $code / $varsf"
+                echo "code=$code" >> "$GITHUB_OUTPUT"
+                echo "vars=$varsf" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+            echo '::error::No Secure Boot OVMF variant with Microsoft keys found'
+            ls -l /usr/share/OVMF/
+            exit 1
+          fi
+          echo 'Using standard OVMF for this leg'
+          echo "code=/usr/share/OVMF/OVMF_CODE_4M.fd" >> "$GITHUB_OUTPUT"
+          echo "vars=/usr/share/OVMF/OVMF_VARS_4M.fd" >> "$GITHUB_OUTPUT"
+
       - name: Build Packer answer-file CD (enable WinRM)
         shell: pwsh
         run: |
@@ -183,6 +210,8 @@ jobs:
         env:
           PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
           PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+          PKR_VAR_ovmf_code: ${{ steps.ovmf.outputs.code }}
+          PKR_VAR_ovmf_vars: ${{ steps.ovmf.outputs.vars }}
         run: packer validate cloudbase-init.pkr.hcl
 
       - name: Start guest screenshot capture
@@ -221,6 +250,8 @@ jobs:
           PKR_VAR_s4_bucket: ${{ secrets.S4_BUCKET }}
           PKR_VAR_s4_endpoint: ${{ env.S4_ENDPOINT }}
           PKR_VAR_win11: ${{ contains(matrix.name, 'enterprise') || contains(matrix.name, 'pro') }}
+          PKR_VAR_ovmf_code: ${{ steps.ovmf.outputs.code }}
+          PKR_VAR_ovmf_vars: ${{ steps.ovmf.outputs.vars }}
         run: packer build -color=false cloudbase-init.pkr.hcl
 
       - name: Compress raw image
