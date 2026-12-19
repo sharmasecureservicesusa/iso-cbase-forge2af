@@ -146,8 +146,8 @@ source "qemu" "windows" {
   winrm_port     = 5985
   winrm_use_ssl  = false
   winrm_insecure = true
-  winrm_use_ntlm = true
-  winrm_timeout  = "25m"
+  winrm_use_ntlm = false
+  winrm_timeout  = "40m"
 
   # Windows Setup prefers \autounattend.xml on removable media over the one
   # on the ISO. This override keeps the ISO's unattended install and adds a

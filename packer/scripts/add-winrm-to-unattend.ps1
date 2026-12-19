@@ -45,7 +45,7 @@ $cmd.Attributes.Append($act) | Out-Null
 foreach ($pair in @(
     @('Order', ($maxOrder + 1).ToString()),
     @('Description', 'Enable WinRM for Packer provisioning'),
-    @('CommandLine', 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Enable-PSRemoting -Force -SkipNetworkProfileCheck; Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true; winrm set winrm/config/service/auth @{Basic=`"true`"}; winrm set winrm/config/service @{AllowUnencrypted=`"true`"}; Restart-Service WinRM"'),
+    @('CommandLine', 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q; winrm set winrm/config/service/auth ''@{Basic=`"true`"}''; winrm set winrm/config/service ''@{AllowUnencrypted=`"true`"}''; winrm set winrm/config/winrs ''@{MaxMemoryPerShellMB=`"1024`"}''; Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true; New-NetFirewallRule -Name WinRM5985 -DisplayName WinRM5985 -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 5985 -ErrorAction SilentlyContinue; Set-Service WinRM -StartupType Automatic; Restart-Service WinRM"'),
     @('RequiresUserInput', 'false')
 )) {
     $el = $doc.CreateElement($pair[0], $ns)
