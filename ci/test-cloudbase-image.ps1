@@ -91,6 +91,11 @@ Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM i
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
 Assert ($hcl -match 'cd_files') 'Packer mounts the overriding answer-file CD'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
+# With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
+# Setup never starts and the serial log stays empty.
+Assert ($hcl -match '-boot", "order=d') 'QEMU is forced to boot from the install ISO CD'
+Assert ($hcl -match 'tpm-tis,tpmdev=tpm0') 'Win11 leg gets a TPM 2.0 device'
+Assert ($hcl -notmatch '\.EFIFirmwareCode|\.VNCDisplay') 'no unsupported qemuargs template variables'
 $inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to-unattend.ps1') -Raw
 Assert ($inject -match 'Enable-PSRemoting') 'injected command enables PSRemoting'
 Assert ($inject -match 'FirstLogonCommands') 'injected command is a FirstLogonCommand'

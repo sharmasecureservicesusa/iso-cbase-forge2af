@@ -116,12 +116,25 @@ source "qemu" "windows" {
   efi_drop_efivars  = true
   vtpm              = var.win11
 
-  qemuargs = [
-    ["-smp", "4"],
-    ["-device", "virtio-net-pci,netdev=user0"],
-    ["-netdev", "user,id=user0,hostfwd=tcp::{{ .SSHHostPort }}-:5985"],
-    ["-serial", "file:{{ .OutputDir }}/serial.log"],
-  ]
+  # The default Packer command has no explicit boot order; OVMF then picks an
+  # arbitrary CD, and the tiny answer-file CD is NOT bootable -> Setup never
+  # starts (empty serial log). Force CD boot from the first IDE drive, which
+  # Packer always assigns to the install ISO (index=0); the answer-file CD is
+  # index=1. '-boot' does not clash with any Packer default, so all of the
+  # builder's own -drive/-device/-netdev args are preserved.
+  # Only .HTTPIP/.HTTPPort/.HTTPDir/.OutputDir/.Name/.SSHHostPort are available
+  # as qemuargs template variables.
+  qemuargs = concat(
+    [
+      ["-boot", "order=d,menu=on"],
+      ["-smp", "4"],
+      ["-cpu", "host"],
+      ["-device", "virtio-net-pci,netdev=user0"],
+      ["-netdev", "user,id=user0,hostfwd=tcp::{{ .SSHHostPort }}-:5985"],
+      ["-serial", "file:{{ .OutputDir }}/serial.log"],
+    ],
+    var.win11 ? [["-device", "tpm-tis,tpmdev=tpm0"]] : []
+  )
 
   # ISO is unattended; just give EFI a moment.
   boot_wait    = "5s"
