@@ -7,7 +7,9 @@ name: Build Cloudbase-Init generalized images
 #
 # What is baked into the generalized image:
 #   * Cloudbase-Init (NoCloud/ConfigDrive metadata + LocalScripts + userdata)
-#   * DPAPI-sealed Tailscale OAuth / setup key and MEGA S4 keys
+#   * AES-sealed Tailscale OAuth / setup key and MEGA S4 keys (key derived
+#     from the S4 secret; Sysprep invalidates DPAPI blobs, so the deployed
+#     instance must supply WINUUP_CREDENTIAL_KEY via Cloudbase-Init userdata)
 #   * machine-wide settings from servercoredeploy.ps1, winssh.ps1 and the
 #     install-only portion of tailscale.ps1
 # What runs at first boot from Cloudbase-Init's LocalScripts:

@@ -9,7 +9,8 @@
       * Cloudbase-Init is configured with LocalScripts and a Sysprep unattend
       * machine-wide settings are baked, instance-specific actions stay in
         firstboot.ps1 (tailscale up with hostname, userdata-driven S4 fetch)
-      * Tailscale + S4 credentials are DPAPI-sealed, never plaintext
+      * Tailscale + S4 credentials are AES-sealed (Sysprep invalidates DPAPI
+        blobs), never plaintext
       * the compressed raw image goes back to MEGA S4 as a private object
 .EXAMPLE
     .\ci\test-cloudbase-image.ps1
@@ -65,12 +66,17 @@ Assert ($first -match 'COMPUTERNAME') 'first boot uses the instance hostname'
 Assert ($first -match 'TAILSCALE_OAUTH_CLIENT_SECRET|TAILSCALE_SETUP_AUTH_KEY') 'first boot uses the sealed Tailscale credential'
 Assert ($first -match '1002') 'first boot retries via LocalScriptsPlugin exit code 1002'
 
-Write-Host '--- 4. DPAPI-sealed credentials, never plaintext ---'
-Assert ($seal -match 'ConvertFrom-SecureString') 'credentials sealed with DPAPI ConvertFrom-SecureString'
+Write-Host '--- 4. AES-sealed credentials, never plaintext ---'
+Assert ($seal -match 'ConvertFrom-SecureString -Key') 'credentials sealed with a keyed ConvertFrom-SecureString'
+Assert ($seal -match 'SHA256') 'sealing key derived from the S4 secret'
+Assert ($seal -notmatch 'ConvertFrom-SecureString\s*\|') 'no unkeyed DPAPI ConvertFrom-SecureString'
 Assert ($seal -match 'Export-Clixml') 'sealed store written with Export-Clixml'
 Assert ($seal -match "TAILSCALE_OAUTH_CLIENT_SECRET") 'Tailscale OAuth secret included'
 Assert ($seal -match 'S4_ACCESS_KEY' -and $seal -match 'S4_SECRET_KEY') 'S4 keys included'
-Assert ($first -match 'Import-Clixml') 'first boot reads the DPAPI store'
+Assert ($hcl -match 'elevated_user\s*=\s*"SYSTEM"') 'sealing provisioner runs as SYSTEM'
+Assert ($first -match 'Import-Clixml') 'first boot reads the sealed store'
+Assert ($first -match 'WINUUP_CREDENTIAL_KEY') 'first boot requires the key from userdata/metadata'
+Assert ($first -match 'ConvertTo-SecureString -Key') 'first boot unseals with the same derived key'
 Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer template'
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'

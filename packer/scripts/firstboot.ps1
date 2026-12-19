@@ -24,10 +24,26 @@ try {
     $store = Join-Path $env:ProgramData 'winuup\credentials.xml'
     if (-not (Test-Path $store)) { throw "DPAPI credential store missing: $store" }
 
-    # The store was sealed with DPAPI in the LocalSystem context during the
-    # Packer build. Cloudbase-Init runs as LocalSystem, so ConvertTo-SecureString
-    # can unseal it. Never write plaintext secrets to disk or to the log.
-    $creds = Import-Clixml -LiteralPath $store
+    # The store is AES-encrypted with a key derived from the S4 secret, which
+    # the deployed instance gets from userdata/metadata (or the org secret).
+    # DPAPI cannot be used here because Sysprep invalidates pre-bake DPAPI
+    # blobs. Never write plaintext secrets to disk or to the log.
+    $keySource = $env:WINUUP_CREDENTIAL_KEY
+    if (-not $keySource) { throw 'WINUUP_CREDENTIAL_KEY is not available; cannot unseal credentials' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $key = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($keySource))
+    $sha.Dispose()
+
+    $blob = Import-Clixml -LiteralPath $store
+    $creds = [ordered]@{}
+    foreach ($p in $blob.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace([string]$p.Value)) { $creds[$p.Key] = ''; continue }
+        $sec = $p.Value | ConvertTo-SecureString -Key $key
+        $creds[$p.Key] = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+        Remove-Variable sec -ErrorAction SilentlyContinue
+    }
+    Remove-Variable key, keySource -ErrorAction SilentlyContinue
 
     # --- instance-specific tailscale up (from tailscale.ps1) -----------------
     $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"

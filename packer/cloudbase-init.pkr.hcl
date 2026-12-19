@@ -175,6 +175,25 @@ build {
     scripts = [
       "${path.root}/scripts/install-cloudbase-init.ps1",
       "${path.root}/scripts/bake-generalized.ps1",
+    ]
+  }
+
+  # DPAPI sealing MUST run as SYSTEM (machine scope), because Cloudbase-Init's
+  # LocalScriptsPlugin also runs firstboot.ps1 as LocalSystem. A user-scoped
+  # DPAPI blob created as Administrator would not unseal at first boot.
+  provisioner "powershell" {
+    elevated_user     = "SYSTEM"
+    elevated_password = ""
+    environment_vars = [
+      "PKR_TAILSCALE_OAUTH_CLIENT_ID=${var.ts_oauth_client_id}",
+      "PKR_TAILSCALE_OAUTH_CLIENT_SECRET=${var.ts_oauth_client_secret}",
+      "PKR_TAILSCALE_SETUP_AUTH_KEY=${var.ts_setup_auth_key}",
+      "PKR_S4_ACCESS_KEY=${var.s4_access_key}",
+      "PKR_S4_SECRET_KEY=${var.s4_secret_key}",
+      "PKR_S4_BUCKET=${var.s4_bucket}",
+      "PKR_S4_ENDPOINT=${var.s4_endpoint}",
+    ]
+    scripts = [
       "${path.root}/scripts/seal-credentials.ps1",
     ]
   }
