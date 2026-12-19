@@ -132,6 +132,7 @@ source "qemu" "windows" {
       ["-device", "virtio-net-pci,netdev=user0"],
       ["-netdev", "user,id=user0,hostfwd=tcp::{{ .SSHHostPort }}-:5985"],
       ["-serial", "file:{{ .OutputDir }}/serial.log"],
+      ["-monitor", "unix:{{ .OutputDir }}/mon.sock,server,nowait"],
     ],
     var.win11 ? [["-device", "tpm-tis,tpmdev=tpm0"]] : []
   )
@@ -147,7 +148,7 @@ source "qemu" "windows" {
   winrm_use_ssl  = false
   winrm_insecure = true
   winrm_use_ntlm = false
-  winrm_timeout  = "40m"
+  winrm_timeout  = "20m"
 
   # Windows Setup prefers \autounattend.xml on removable media over the one
   # on the ISO. This override keeps the ISO's unattended install and adds a

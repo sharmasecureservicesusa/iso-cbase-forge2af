@@ -128,7 +128,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full zstd jq curl
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full zstd jq curl imagemagick socat
           curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
             | sudo tee /etc/apt/sources.list.d/hashicorp.list
@@ -184,6 +184,26 @@ jobs:
           PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
           PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
         run: packer validate cloudbase-init.pkr.hcl
+
+      - name: Start guest screenshot capture
+        shell: bash
+        run: |
+          # Grab QEMU screendumps from the monitor socket every 60s so a
+          # guest-side failure (Setup prompt, licensing, OOBE) is visible.
+          (
+            for i in $(seq 1 60); do
+              sleep 60
+              SOCK="$RUNNER_TEMP/packer-output/mon.sock"
+              if [ -S "$SOCK" ]; then
+                SHOT="$RUNNER_TEMP/guest-$i.ppm"
+                if echo "screendump $SHOT" | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; then
+                  convert "$SHOT" "$RUNNER_TEMP/guest-$i.png" 2>/dev/null || true
+                  rm -f "$SHOT"
+                fi
+              fi
+            done
+          ) >/dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/screenshot.pid"
 
       - name: Build generalized image
         working-directory: packer
@@ -271,6 +291,9 @@ jobs:
         shell: bash
         run: |
           set +e
+          if [ -f "$RUNNER_TEMP/screenshot.pid" ]; then kill "$(cat "$RUNNER_TEMP/screenshot.pid")" 2>/dev/null || true; fi
+          echo '=== Guest screenshots captured ==='
+          ls -la "$RUNNER_TEMP"/guest-*.png 2>/dev/null
           echo '=== Packer QEMU command ==='
           grep -E 'qemu-system-x86|Executing:|Starting VM' "$RUNNER_TEMP/packer.log" | tail -20
           echo '=== Packer log tail ==='
@@ -288,5 +311,6 @@ jobs:
           path: |
             ${{ runner.temp }}/packer.log
             ${{ runner.temp }}/packer-output/serial.log
+            ${{ runner.temp }}/guest-*.png
           if-no-files-found: ignore
           retention-days: 7
