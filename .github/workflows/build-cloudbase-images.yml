@@ -220,8 +220,8 @@ jobs:
           # Grab QEMU screendumps from the monitor socket every 60s so a
           # guest-side failure (Setup prompt, licensing, OOBE) is visible.
           (
-            for i in $(seq 1 60); do
-              sleep 60
+            for i in $(seq 1 120); do
+              sleep 45
               SOCK="$RUNNER_TEMP/packer-output/mon.sock"
               if [ -S "$SOCK" ]; then
                 SHOT="$RUNNER_TEMP/guest-$i.ppm"
