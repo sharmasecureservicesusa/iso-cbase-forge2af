@@ -40,6 +40,12 @@ on:
         type: choice
         options: [zstd, gzip]
         default: zstd
+      runner:
+        description: 'GitHub-hosted larger runner label for the Packer/KVM conversion.'
+        required: false
+        type: choice
+        options: [ubu32C128M1200gb, ubuntu-24.04-16core]
+        default: ubu32C128M1200gb
 
 permissions:
   contents: read
@@ -105,7 +111,10 @@ jobs:
   packer:
     name: Generalize ${{ matrix.name }}
     needs: targets
-    runs-on: ubuntu-24.04-16core   # 16 vCPU / 64 GB / 600 GB SSD, KVM enabled
+    # 32 vCPU / 128 GB / 1200 GB SSD by default (0.082 USD/min); the 16 vCPU
+    # / 64 GB / 600 GB tier (0.042 USD/min) is selectable via the runner input.
+    # KVM is enabled on both; unused provisioned runners cost nothing.
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 300
     strategy:
       fail-fast: false

@@ -36,7 +36,9 @@ $first    = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/firstboot.
 $sysprep  = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/sysprep.ps1') -Raw
 
 Write-Host '--- 1. Packer QEMU/KVM build on the right runner ---'
-Assert ($workflow -match 'runs-on:\s*ubuntu-24\.04-16core') 'workflow uses the 16-core/600 GB SSD KVM runner'
+Assert ($workflow -match 'runs-on:\s*\$\{\{ inputs\.runner \}\}') 'workflow uses the selectable runner input'
+Assert ($workflow -match 'ubu32C128M1200gb') '32-core/1200 GB runner is offered (default)'
+Assert ($workflow -match 'ubuntu-24\.04-16core') '16-core/600 GB runner is offered as the cheaper option'
 Assert ($workflow -match 'packer (init|validate|build)') 'workflow runs packer init/validate/build'
 Assert ($hcl -match 'source\s+"qemu"\s+"windows"') 'Packer uses the qemu builder'
 Assert ($hcl -match 'accelerator\s*=\s*"kvm"') 'Packer uses KVM acceleration'
