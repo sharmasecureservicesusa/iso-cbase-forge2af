@@ -104,7 +104,12 @@ Assert ($workflow -match 'guest-\*\.png') 'guest console screenshots are capture
 Assert ($hcl -notmatch '\.EFIFirmwareCode|\.VNCDisplay') 'no unsupported qemuargs template variables'
 $inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to-unattend.ps1') -Raw
 Assert ($inject -match 'Enable-PSRemoting') 'injected command enables PSRemoting'
-Assert ($inject -match 'FirstLogonCommands') 'injected command is a FirstLogonCommand'
+Assert ($inject -match 'FirstLogonCommands') 'injected command is also a FirstLogonCommand'
+# FirstLogonCommands only run at interactive logon, which is too late for the
+# WinRM communicator. The specialize pass runs as SYSTEM during Setup.
+Assert ($inject -match 'RunSynchronousCommand') 'WinRM is enabled in the specialize pass'
+Assert ($inject -match "settings\[@pass='specialize'\]") 'specialize settings node is targeted'
+Assert ($inject -match 'Microsoft-Windows-Deployment') 'deployment component is used for specialize'
 Assert ($inject -match "CreateAttribute\('wcm', 'action'") 'injected node uses the wcm:action prefix'
 
 Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'

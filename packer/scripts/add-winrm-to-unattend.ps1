@@ -26,6 +26,48 @@ $ns = 'urn:schemas-microsoft-com:unattend'
 $nsm = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
 $nsm.AddNamespace('u', $ns)
 
+# --- specialize pass: enable WinRM as SYSTEM before first logon -------------
+# FirstLogonCommands only fire at the interactive first logon of the autologon
+# user, which is too late (and can be skipped) for Packer's WinRM wait. Setup
+# runs the specialize pass synchronously with SYSTEM privileges, so a WinRM
+# listener is up before Packer starts polling.
+$winrmCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q; winrm set winrm/config/service/auth ''@{Basic=`"true`"}''; winrm set winrm/config/service ''@{AllowUnencrypted=`"true`"}''; winrm set winrm/config/winrs ''@{MaxMemoryPerShellMB=`"1024`"}''; Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true; New-NetFirewallRule -Name WinRM5985 -DisplayName WinRM5985 -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 5985 -ErrorAction SilentlyContinue; Set-Service WinRM -StartupType Automatic; Restart-Service WinRM"'
+
+$specialize = $doc.SelectSingleNode("//u:settings[@pass='specialize']", $nsm)
+if (-not $specialize) {
+    $specialize = $doc.CreateElement('settings', $ns)
+    $specialize.SetAttribute('pass', 'specialize')
+    $doc.DocumentElement.AppendChild($specialize) | Out-Null
+}
+$deploy = $doc.CreateElement('component', $ns)
+foreach ($a in @(
+    @('name', 'Microsoft-Windows-Deployment'),
+    @('processorArchitecture', 'amd64'),
+    @('publicKeyToken', '31bf3856ad364e35'),
+    @('language', 'neutral'),
+    @('versionScope', 'nonSxS')
+)) { $deploy.SetAttribute($a[0], $a[1]) }
+$deploy.SetAttribute('xmlns:wcm', 'http://schemas.microsoft.com/WMIConfig/2002/State')
+$runner = $doc.CreateElement('RunSynchronous', $ns)
+$sync = $doc.CreateElement('RunSynchronousCommand', $ns)
+$act = $doc.CreateAttribute('wcm', 'action', 'http://schemas.microsoft.com/WMIConfig/2002/State')
+$act.Value = 'add'
+$sync.Attributes.Append($act) | Out-Null
+foreach ($pair in @(
+    @('Order', '1'),
+    @('Path', $winrmCmd),
+    @('Description', 'Enable WinRM for Packer provisioning'),
+    @('WillReboot', 'Never')
+)) {
+    $el = $doc.CreateElement($pair[0], $ns)
+    $el.InnerText = $pair[1]
+    $sync.AppendChild($el) | Out-Null
+}
+$runner.AppendChild($sync) | Out-Null
+$deploy.AppendChild($runner) | Out-Null
+$specialize.AppendChild($deploy) | Out-Null
+
+# --- keep a FirstLogonCommand too (belt and braces) -------------------------
 $flc = $doc.SelectSingleNode('//u:FirstLogonCommands', $nsm)
 if (-not $flc) { throw 'No FirstLogonCommands element in the source autounattend.xml' }
 
