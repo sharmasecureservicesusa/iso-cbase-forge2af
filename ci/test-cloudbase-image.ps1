@@ -1,0 +1,87 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Static guard for the Packer / Cloudbase-Init image pipeline.
+
+.DESCRIPTION
+    Verifies the division of labour that makes the image generalizable:
+      * Packer uses the QEMU/KVM builder on the 16-core/600 GB runner
+      * Cloudbase-Init is configured with LocalScripts and a Sysprep unattend
+      * machine-wide settings are baked, instance-specific actions stay in
+        firstboot.ps1 (tailscale up with hostname, userdata-driven S4 fetch)
+      * Tailscale + S4 credentials are DPAPI-sealed, never plaintext
+      * the compressed raw image goes back to MEGA S4 as a private object
+.EXAMPLE
+    .\ci\test-cloudbase-image.ps1
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$failures = New-Object System.Collections.Generic.List[string]
+
+function Assert([bool]$Condition, [string]$Message) {
+    if ($Condition) { Write-Host "  [PASS] $Message" -ForegroundColor Green }
+    else { Write-Host "  [FAIL] $Message" -ForegroundColor Red; $script:failures.Add($Message) }
+}
+
+$workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/build-cloudbase-images.yml') -Raw
+$hcl      = Get-Content -LiteralPath (Join-Path $root 'packer/cloudbase-init.pkr.hcl') -Raw
+$install  = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/install-cloudbase-init.ps1') -Raw
+$bake     = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/bake-generalized.ps1') -Raw
+$seal     = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/seal-credentials.ps1') -Raw
+$first    = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/firstboot.ps1') -Raw
+$sysprep  = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/sysprep.ps1') -Raw
+
+Write-Host '--- 1. Packer QEMU/KVM build on the right runner ---'
+Assert ($workflow -match 'runs-on:\s*ubuntu-24\.04-16core') 'workflow uses the 16-core/600 GB SSD KVM runner'
+Assert ($workflow -match 'packer (init|validate|build)') 'workflow runs packer init/validate/build'
+Assert ($hcl -match 'source\s+"qemu"\s+"windows"') 'Packer uses the qemu builder'
+Assert ($hcl -match 'accelerator\s*=\s*"kvm"') 'Packer uses KVM acceleration'
+Assert ($hcl -match 'format\s*=\s*"raw"') 'Packer outputs a raw image'
+Assert ($hcl -match 'communicator\s*=\s*"winrm"') 'Packer connects over WinRM'
+Assert ($hcl -match 'shutdown_command.*winuup-sysprep') 'sysprep is the shutdown command'
+
+Write-Host '--- 2. Cloudbase-Init is configured for first boot + sysprep ---'
+Assert ($install -match 'localscripts.LocalScriptsPlugin') 'cloudbase-init.conf enables LocalScriptsPlugin'
+Assert ($install -match 'nocloudservice.NoCloudConfigDriveService') 'cloudbase-init.conf uses NoCloud config drive'
+Assert ($install -match 'cloudbase-init-unattend.conf') 'unattend config is written'
+Assert ($install -match 'local_scripts_path=') 'local_scripts_path is set'
+Assert ($sysprep -match '/generalize') 'sysprep generalizes the image'
+Assert ($bake -match 'LocalScripts.*01-winuuup-firstboot|01-winuuup-firstboot\.ps1') 'first-boot script is installed into LocalScripts'
+
+Write-Host '--- 3. Baked vs deferred split ---'
+# Baked (generalizable)
+Assert ($bake -match 'Enable-PSRemoting') 'PSRemoting baked'
+Assert ($bake -match 'New-NetFirewallRule') 'firewall rules baked'
+Assert ($bake -match 'OpenSSH.Server') 'OpenSSH server baked'
+Assert ($bake -match 'choco install') 'toolchain baked'
+Assert ($bake -match 'tailscale-setup-latest-amd64\.msi') 'Tailscale MSI baked'
+# Deferred (instance-specific)
+Assert ($bake -notmatch 'tailscale\.exe.*up') 'build does NOT run tailscale up'
+Assert ($first -match 'tailscale up' -or $first -match '& \$ts up') 'first boot runs tailscale up'
+Assert ($first -match 'COMPUTERNAME') 'first boot uses the instance hostname'
+Assert ($first -match 'TAILSCALE_OAUTH_CLIENT_SECRET|TAILSCALE_SETUP_AUTH_KEY') 'first boot uses the sealed Tailscale credential'
+Assert ($first -match '1002') 'first boot retries via LocalScriptsPlugin exit code 1002'
+
+Write-Host '--- 4. DPAPI-sealed credentials, never plaintext ---'
+Assert ($seal -match 'ConvertFrom-SecureString') 'credentials sealed with DPAPI ConvertFrom-SecureString'
+Assert ($seal -match 'Export-Clixml') 'sealed store written with Export-Clixml'
+Assert ($seal -match "TAILSCALE_OAUTH_CLIENT_SECRET") 'Tailscale OAuth secret included'
+Assert ($seal -match 'S4_ACCESS_KEY' -and $seal -match 'S4_SECRET_KEY') 'S4 keys included'
+Assert ($first -match 'Import-Clixml') 'first boot reads the DPAPI store'
+Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer template'
+Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
+Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
+
+Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'
+Assert ($workflow -match 'zstd|gzip') 'workflow compresses the raw image'
+Assert ($workflow -match 'rclone copyto.*S4:\$S4_BUCKET/\$S4_KEY') 'workflow uploads the raw object with rclone'
+Assert ($workflow -match 'Verified private object size') 'workflow verifies the uploaded object size'
+Assert ($workflow -notmatch 'ci/publish-s4\.sh') 'raw image does not reuse the ISO-retention publisher'
+Assert ($workflow -notmatch 'public-read|--acl|x-amz-acl') 'no public ACL set'
+
+Write-Host ''
+if ($failures.Count -gt 0) { throw "RESULT: FAIL - $($failures.Count) cloudbase-image check(s) failed." }
+Write-Host 'RESULT: PASS - generalized image bakes only generalizable state.' -ForegroundColor Green

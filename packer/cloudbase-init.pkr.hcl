@@ -1,0 +1,198 @@
+# HashiCorp Packer / QEMU builder: install a source ISO from MEGA S4,
+# generalize it with Cloudbase-Init + Sysprep, and export a compressed raw
+# image back to MEGA S4.
+#
+# The ISOs are already unattended (autounattend.xml + virtio drivers), so
+# Windows Setup needs no boot_command: the disk-first boot order falls through
+# to the CD on first power-on and Setup installs hands-off.
+#
+# Variables come from environment (PKR_VAR_*) set by the workflow; secrets
+# never live in this file or in the Packer template on disk.
+
+packer {
+  required_plugins {
+    qemu = {
+      version = ">= 1.1.8"
+      source  = "github.com/hashicorp/qemu"
+    }
+  }
+}
+
+variable "iso_path" {
+  type = string
+}
+
+variable "iso_checksum" {
+  type    = string
+  default = "none"
+}
+
+variable "admin_password" {
+  type      = string
+  sensitive = true
+}
+
+variable "disk_size" {
+  type    = string
+  default = "40960M"
+}
+
+variable "memory" {
+  type    = number
+  default = 8192
+}
+
+variable "win11" {
+  type    = bool
+  default = false
+}
+
+variable "output_directory" {
+  type    = string
+  default = "output-cloudbase"
+}
+
+variable "ts_oauth_client_id" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "ts_oauth_client_secret" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "ts_setup_auth_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "s4_access_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "s4_secret_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "s4_bucket" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "s4_endpoint" {
+  type    = string
+  default = ""
+}
+
+source "qemu" "windows" {
+  iso_url          = var.iso_path
+  iso_checksum     = var.iso_checksum
+  output_directory = var.output_directory
+  vm_name          = "cloudbase.raw"
+  format           = "raw"
+  accelerator      = "kvm"
+  headless         = true
+  disk_size        = var.disk_size
+  disk_interface   = "virtio"
+  net_device       = "virtio-net"
+  cdrom_interface  = "ide"
+  memory           = var.memory
+  machine_type     = "q35"
+
+  # UEFI, matching how the ISO was built (efisys_noprompt.bin). Win11 needs
+  # the Secure Boot / MS-key OVMF variant and a TPM 2.0 device.
+  efi_boot          = true
+  efi_firmware_code = "/usr/share/OVMF/OVMF_CODE_4M.fd"
+  efi_firmware_vars = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+  efi_drop_efivars  = true
+  vtpm              = var.win11
+
+  qemuargs = [
+    ["-smp", "4"],
+    ["-device", "virtio-net-pci,netdev=user0"],
+    ["-netdev", "user,id=user0,hostfwd=tcp::{{ .SSHHostPort }}-:5985"],
+    ["-serial", "file:{{ .OutputDir }}/serial.log"],
+  ]
+
+  # ISO is unattended; just give EFI a moment.
+  boot_wait    = "5s"
+  boot_command = []
+
+  communicator   = "winrm"
+  winrm_username = "Administrator"
+  winrm_password = var.admin_password
+  winrm_port     = 5985
+  winrm_use_ssl  = false
+  winrm_insecure = true
+  winrm_use_ntlm = true
+  winrm_timeout  = "60m"
+
+  # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
+  # Packer invokes this over WinRM at the end of the build.
+  shutdown_command = "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\winuup-sysprep.ps1"
+  shutdown_timeout = "30m"
+
+  # Packer's default compaction/conversion is for qcow2; a raw output is
+  # already in the final format.
+  skip_compaction  = true
+  disk_compression = false
+}
+
+build {
+  sources = ["source.qemu.windows"]
+
+  # The first-boot script is baked into Cloudbase-Init's LocalScripts by
+  # bake-generalized.ps1; ship it into the guest first.
+  provisioner "file" {
+    source      = "${path.root}/scripts/firstboot.ps1"
+    destination = "C:/Windows/Temp/firstboot.ps1"
+  }
+
+  # 1. Bake all machine-wide, generalizable setup. Secrets cross into the
+  #    guest via env_vars only (never written into the template on the host).
+  provisioner "powershell" {
+    elevated_user     = "Administrator"
+    elevated_password = var.admin_password
+    environment_vars = [
+      "BAKE_LOCALADMIN_PASSWORD=${var.admin_password}",
+      "PKR_TAILSCALE_OAUTH_CLIENT_ID=${var.ts_oauth_client_id}",
+      "PKR_TAILSCALE_OAUTH_CLIENT_SECRET=${var.ts_oauth_client_secret}",
+      "PKR_TAILSCALE_SETUP_AUTH_KEY=${var.ts_setup_auth_key}",
+      "PKR_S4_ACCESS_KEY=${var.s4_access_key}",
+      "PKR_S4_SECRET_KEY=${var.s4_secret_key}",
+      "PKR_S4_BUCKET=${var.s4_bucket}",
+      "PKR_S4_ENDPOINT=${var.s4_endpoint}",
+    ]
+    scripts = [
+      "${path.root}/scripts/install-cloudbase-init.ps1",
+      "${path.root}/scripts/bake-generalized.ps1",
+      "${path.root}/scripts/seal-credentials.ps1",
+    ]
+  }
+
+  # 2. Sysprep/generalize via the shutdown_command so Packer's WinRM
+  #    communicator does not try to reconnect to a shutting-down guest.
+  #    (the sysprep script itself is installed into the guest by the file
+  #    provisioner below and invoked from shutdown_command).
+  provisioner "file" {
+    source      = "${path.root}/scripts/sysprep.ps1"
+    destination = "C:/Windows/Temp/winuup-sysprep.ps1"
+  }
+
+  provisioner "powershell" {
+    elevated_user     = "Administrator"
+    elevated_password = var.admin_password
+    inline = [
+      "Write-Host 'Image prepared; sysprep will run as the shutdown command.'",
+    ]
+  }
+}

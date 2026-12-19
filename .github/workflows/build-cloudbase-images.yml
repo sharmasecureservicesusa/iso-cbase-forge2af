@@ -1,0 +1,245 @@
+name: Build Cloudbase-Init generalized images
+
+# Takes the final ISOs already in MEGA S4, boots each in QEMU/KVM via
+# HashiCorp Packer, installs + configures Cloudbase-Init (including the
+# sysprep/generalize phase), and exports a compressed RAW disk image back to
+# MEGA S4 as a private object.
+#
+# What is baked into the generalized image:
+#   * Cloudbase-Init (NoCloud/ConfigDrive metadata + LocalScripts + userdata)
+#   * DPAPI-sealed Tailscale OAuth / setup key and MEGA S4 keys
+#   * machine-wide settings from servercoredeploy.ps1, winssh.ps1 and the
+#     install-only portion of tailscale.ps1
+# What runs at first boot from Cloudbase-Init's LocalScripts:
+#   * tailscale up with the instance hostname + auth key
+#   * any S4 object fetch driven by userdata (instance-specific)
+#
+# Requires the org secrets: WIN_ADMINISTRATOR_PASSWORD,
+# TAILSCALE_OAUTH_CLIENT_ID, TAILSCALE_OAUTH_CLIENT_SECRET,
+# TAILSCALE_SETUP_AUTH_KEY; and the repo secrets S4_ACCESS_KEY,
+# S4_SECRET_KEY, S4_BUCKET, S4_ENDPOINT.
+
+on:
+  workflow_dispatch:
+    inputs:
+      isos:
+        description: 'Comma-separated S4 object names to convert (blank = every win-*.iso in the bucket).'
+        required: false
+        type: string
+        default: ''
+      s4_endpoint:
+        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret).'
+        required: false
+        type: string
+        default: ''
+      compression:
+        description: 'Compression for the raw image (zstd or gzip).'
+        required: false
+        type: choice
+        options: [zstd, gzip]
+        default: zstd
+
+permissions:
+  contents: read
+
+env:
+  S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+  S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+  S4_BUCKET: ${{ secrets.S4_BUCKET }}
+  S4_ENDPOINT: ${{ secrets.S4_ENDPOINT || inputs.s4_endpoint }}
+
+jobs:
+  # Enumerate the ISOs in MEGA S4 and produce the matrix of conversion legs.
+  targets:
+    name: Resolve ISO targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Install rclone
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
+          rclone version | head -1
+
+      - name: List ISOs in MEGA S4
+        id: gen
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.isos }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="$S4_ENDPOINT"
+          case "$ENDPOINT" in http://*|https://*) ;; *) ENDPOINT="https://$ENDPOINT" ;; esac
+          export RCLONE_CONFIG_S4_TYPE=s3
+          export RCLONE_CONFIG_S4_PROVIDER=Mega
+          export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+          export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+          export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+          export RCLONE_CONFIG_S4_REGION=us-east-1
+          export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
+          export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
+
+          rclone lsf "S4:$S4_BUCKET/winuup" --include 'win-*.iso' --files-only \
+            | sort > "$RUNNER_TEMP/all-isos.txt"
+          echo 'Available ISOs:'
+          cat "$RUNNER_TEMP/all-isos.txt"
+
+          if [ -n "${REQUESTED//[[:space:]]/}" ]; then
+            printf '%s' "$REQUESTED" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -v '^$' > "$RUNNER_TEMP/selected.txt"
+          else
+            cp "$RUNNER_TEMP/all-isos.txt" "$RUNNER_TEMP/selected.txt"
+          fi
+          if [ ! -s "$RUNNER_TEMP/selected.txt" ]; then
+            echo '::error::No ISOs found in MEGA S4 (winuup/win-*.iso)'
+            exit 1
+          fi
+
+          MATRIX=$(jq -R -s -c 'split("\n") | map(select(length>0)) | map({name: ., slug: (. | rtrimstr(".iso") | ascii_downcase)})' \
+            < "$RUNNER_TEMP/selected.txt")
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "$MATRIX"
+
+  packer:
+    name: Generalize ${{ matrix.name }}
+    needs: targets
+    runs-on: ubuntu-24.04-16core   # 16 vCPU / 64 GB / 600 GB SSD, KVM enabled
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage zstd jq curl
+          curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
+            | sudo tee /etc/apt/sources.list.d/hashicorp.list
+          sudo apt-get update && sudo apt-get install -y packer
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
+          packer version
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; ls -l /dev/kvm; fi
+
+      - name: Download source ISO from MEGA S4
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENDPOINT="$S4_ENDPOINT"
+          case "$ENDPOINT" in http://*|https://*) ;; *) ENDPOINT="https://$ENDPOINT" ;; esac
+          export RCLONE_CONFIG_S4_TYPE=s3
+          export RCLONE_CONFIG_S4_PROVIDER=Mega
+          export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+          export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+          export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+          export RCLONE_CONFIG_S4_REGION=us-east-1
+          export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
+          export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
+          mkdir -p "$RUNNER_TEMP/iso"
+          rclone copyto "S4:$S4_BUCKET/winuup/${{ matrix.name }}" "$RUNNER_TEMP/iso/source.iso" \
+            --s3-chunk-size 64M --transfers 1 --checkers 1
+          stat -c 'Downloaded %n (%s bytes)' "$RUNNER_TEMP/iso/source.iso"
+
+      - name: Init Packer plugin
+        working-directory: packer
+        run: packer init cloudbase-init.pkr.hcl
+
+      - name: Validate Packer template
+        working-directory: packer
+        env:
+          PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
+          PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+        run: packer validate cloudbase-init.pkr.hcl
+
+      - name: Build generalized image
+        working-directory: packer
+        env:
+          PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
+          PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+          PKR_VAR_output_directory: ${{ runner.temp }}/packer-output
+          PKR_VAR_ts_oauth_client_id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          PKR_VAR_ts_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          PKR_VAR_ts_setup_auth_key: ${{ secrets.TAILSCALE_SETUP_AUTH_KEY }}
+          PKR_VAR_s4_access_key: ${{ secrets.S4_ACCESS_KEY }}
+          PKR_VAR_s4_secret_key: ${{ secrets.S4_SECRET_KEY }}
+          PKR_VAR_s4_bucket: ${{ secrets.S4_BUCKET }}
+          PKR_VAR_s4_endpoint: ${{ env.S4_ENDPOINT }}
+          PKR_VAR_win11: ${{ contains(matrix.name, 'enterprise') || contains(matrix.name, 'pro') }}
+        run: packer build -color=false cloudbase-init.pkr.hcl
+
+      - name: Compress raw image
+        id: compress
+        shell: bash
+        env:
+          COMPRESSION: ${{ inputs.compression }}
+          SLUG: ${{ matrix.slug }}
+        run: |
+          set -euo pipefail
+          RAW="$(find "$RUNNER_TEMP/packer-output" -name '*.raw' | head -n1)"
+          if [ -z "$RAW" ]; then echo '::error::Packer produced no raw image'; exit 1; fi
+          echo "Raw image: $RAW ($(stat -c %s "$RAW") bytes)"
+          STAMP="$(date -u +%Y%m%d%H%M%S)"
+          # SLUG is the full ISO basename (win-<edition>-<year>-<stamp>).
+          # Drop the trailing year/timestamp so the object name is keyed by
+          # edition while retaining a fresh timestamp for this image.
+          EDITION="$(printf '%s' "$SLUG" | sed -E 's/^win-//; s/-[0-9]{4}-[0-9]{14}$//')"
+          if [ "$COMPRESSION" = "gzip" ]; then
+            OUT="$RUNNER_TEMP/win-${EDITION}-cloudbase-${STAMP}.raw.gz"
+            gzip -1 -c "$RAW" > "$OUT"
+          else
+            OUT="$RUNNER_TEMP/win-${EDITION}-cloudbase-${STAMP}.raw.zst"
+            zstd -3 -T4 --long "$RAW" -o "$OUT"
+          fi
+          sha256sum "$OUT" | tee "$OUT.sha256"
+          echo "out=$OUT" >> "$GITHUB_OUTPUT"
+          echo "keyname=winuup/$(basename "$OUT")" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c %s "$OUT")" >> "$GITHUB_OUTPUT"
+          stat -c 'Compressed %n (%s bytes)' "$OUT"
+
+      - name: Upload compressed raw to MEGA S4 (private)
+        shell: bash
+        env:
+          RAW_FILE: ${{ steps.compress.outputs.out }}
+          S4_KEY: ${{ steps.compress.outputs.keyname }}
+          EXPECTED_SIZE: ${{ steps.compress.outputs.size }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="$S4_ENDPOINT"
+          case "$ENDPOINT" in http://*|https://*) ;; *) ENDPOINT="https://$ENDPOINT" ;; esac
+          export RCLONE_CONFIG_S4_TYPE=s3
+          export RCLONE_CONFIG_S4_PROVIDER=Mega
+          export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+          export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+          export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+          export RCLONE_CONFIG_S4_REGION=us-east-1
+          export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
+          export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
+
+          echo "Uploading $RAW_FILE -> s3://$S4_BUCKET/$S4_KEY (private)"
+          rclone copyto "$RAW_FILE" "S4:$S4_BUCKET/$S4_KEY" \
+            --s3-chunk-size 64M --s3-upload-concurrency 4 --transfers 1 --checkers 1 --retries 3
+          REMOTE=$(rclone size "S4:$S4_BUCKET/$S4_KEY" --json | jq -r '.bytes')
+          if [ "$REMOTE" != "$EXPECTED_SIZE" ]; then
+            echo "::error::size mismatch: local=$EXPECTED_SIZE remote=$REMOTE"
+            exit 1
+          fi
+          echo "Verified private object size: $REMOTE bytes"
+
+          # Checksum sidecar for consumers.
+          rclone copyto "$RAW_FILE.sha256" "S4:$S4_BUCKET/$S4_KEY.sha256" \
+            --s3-chunk-size 64M --transfers 1 --checkers 1
+          echo "Uploaded s3://$S4_BUCKET/$S4_KEY"
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudbase-diagnostics-${{ matrix.slug }}
+          path: ${{ runner.temp }}/packer-output/serial.log
+          if-no-files-found: ignore
+          retention-days: 7
