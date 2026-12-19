@@ -83,6 +83,19 @@ Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer 
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
 
+Write-Host '--- 4b. Packer can reach the guest (WinRM answer-file override) ---'
+# The ISO's autounattend.xml has no WinRM listener, so Packer's WinRM
+# communicator times out. An overriding CD is generated from the ISO's own
+# answer file, preserving /IMAGE/INDEX, ProductKey and password.
+Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM into the ISO answer file'
+Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
+Assert ($hcl -match 'cd_files') 'Packer mounts the overriding answer-file CD'
+Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
+$inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to-unattend.ps1') -Raw
+Assert ($inject -match 'Enable-PSRemoting') 'injected command enables PSRemoting'
+Assert ($inject -match 'FirstLogonCommands') 'injected command is a FirstLogonCommand'
+Assert ($inject -match "CreateAttribute\('wcm', 'action'") 'injected node uses the wcm:action prefix'
+
 Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'
 Assert ($workflow -match 'zstd|gzip') 'workflow compresses the raw image'
 Assert ($workflow -match 'rclone copyto.*S4:\$S4_BUCKET/\$S4_KEY') 'workflow uploads the raw object with rclone'

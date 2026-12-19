@@ -136,6 +136,12 @@ source "qemu" "windows" {
   winrm_use_ntlm = true
   winrm_timeout  = "60m"
 
+  # Windows Setup prefers \autounattend.xml on removable media over the one
+  # on the ISO. This override keeps the ISO's unattended install and adds a
+  # FirstLogonCommand that enables WinRM for Packer's communicator.
+  cd_files = ["${path.root}/http/autounattend.xml"]
+  cd_label = "WINUUP"
+
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
   # Packer invokes this over WinRM at the end of the build.
   shutdown_command = "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\winuup-sysprep.ps1"
