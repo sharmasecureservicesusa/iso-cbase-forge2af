@@ -204,11 +204,13 @@ jobs:
           # Rebuild the install ISO itself with the modified answer file, so
           # Windows Setup has exactly one autounattend.xml and no precedence
           # ambiguity between boot media, removable media and config drives.
-          # Grow the existing ISO in place: replace /autounattend.xml and
-          # replay its El Torito/UEFI boot catalog. Avoids extracting 8+ GiB.
+          # Grow the existing ISO: replace /autounattend.xml while KEEPING the
+          # existing El Torito catalog verbatim. oscdimg produced a hidden EFI
+          # boot image, which '-boot_image any replay' cannot reconstruct
+          # ('not a data file in the ISO filesystem'); 'keep' preserves it.
           $answer = Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml'
           $rebuilt = Join-Path $env:RUNNER_TEMP 'iso/packer.iso'
-          & xorriso -indev $iso -outdev $rebuilt -blank as_needed -boot_image any replay `
+          & xorriso -indev $iso -outdev $rebuilt -boot_image any keep `
             -map $answer /autounattend.xml -commit 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/xorriso.log"
           if ($LASTEXITCODE -ne 0) {
             Get-Content "$env:RUNNER_TEMP/xorriso.log" -Tail 60

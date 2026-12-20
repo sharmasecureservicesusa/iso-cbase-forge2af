@@ -89,7 +89,7 @@ Write-Host '--- 4b. Packer can reach the guest (WinRM answer-file override) ---'
 # answer file, preserving /IMAGE/INDEX, ProductKey and password.
 Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM into the ISO answer file'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
-Assert ($workflow -match 'xorriso.*-boot_image any replay') 'workflow rebuilds the ISO with the answer file and replays its boot catalog'
+Assert ($workflow -match 'xorriso.*-boot_image any keep') 'workflow rebuilds the ISO with the answer file, keeping the hidden EFI boot catalog'
 Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
