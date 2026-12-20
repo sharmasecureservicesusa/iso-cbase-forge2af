@@ -230,6 +230,14 @@ jobs:
                   rm -f "$SHOT"
                 fi
               fi
+              # Probe the host-forwarded WinRM port: distinguishes a guest
+              # with no listener (connection refused) from an auth rejection.
+              PORT=$(grep -oE 'hostfwd=tcp::[0-9]+' "$RUNNER_TEMP/packer.log" 2>/dev/null | tail -1 | cut -d: -f3)
+              if [ -n "$PORT" ]; then
+                echo "[probe $i] $(date -u +%H:%M:%S) port=$PORT" >> "$RUNNER_TEMP/winrm-probe.log"
+                curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$PORT/wsman" >> "$RUNNER_TEMP/winrm-probe.log" 2>&1 || true
+                echo >> "$RUNNER_TEMP/winrm-probe.log"
+              fi
             done
           ) >/dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/screenshot.pid"
@@ -325,6 +333,8 @@ jobs:
           if [ -f "$RUNNER_TEMP/screenshot.pid" ]; then kill "$(cat "$RUNNER_TEMP/screenshot.pid")" 2>/dev/null || true; fi
           echo '=== Guest screenshots captured ==='
           ls -la "$RUNNER_TEMP"/guest-*.png 2>/dev/null
+          echo '=== WinRM probe ==='
+          cat "$RUNNER_TEMP/winrm-probe.log" 2>/dev/null | tail -40
           echo '=== Packer QEMU command ==='
           grep -E 'qemu-system-x86|Executing:|Starting VM' "$RUNNER_TEMP/packer.log" | tail -20
           echo '=== Packer log tail ==='
@@ -342,6 +352,7 @@ jobs:
           path: |
             ${{ runner.temp }}/packer.log
             ${{ runner.temp }}/packer-output/serial.log
+            ${{ runner.temp }}/winrm-probe.log
             ${{ runner.temp }}/guest-*.png
           if-no-files-found: ignore
           retention-days: 7
