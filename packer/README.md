@@ -6,10 +6,10 @@ QEMU/KVM builder on `ubuntu-24.04-16core` (16 vCPU / 64 GB / 600 GB SSD).
 
 Packer uses the **SSH communicator** (WinRM only advertised `Negotiate`, which
 its Basic-only client cannot authenticate with). The install ISO's
-`autounattend.xml` contains self-contained `RunSynchronousCommand`s in the
-specialize pass that install and start OpenSSH Server before Packer starts
-polling. `A:\` floppy paths do not resolve during specialize, so there are no
-floppy scripts.
+`autounattend.xml` installs and starts OpenSSH Server from `FirstLogonCommands`
+— an offline diagnostic proved those execute (`AUTOBOOT_OK` reaches COM1) while
+specialize `RunSynchronousCommand`s did not. No floppy scripts or answer-file
+overrides are used.
 
 ## What is baked (generalizable)
 

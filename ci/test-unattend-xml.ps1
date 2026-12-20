@@ -140,9 +140,11 @@ if ($doc) {
     $firstLogon = Get-LocalNode -Doc $doc -LocalName 'FirstLogonCommands'
     Assert ($null -ne $firstLogon) 'FirstLogonCommands present'
 
-    $cmd = $firstLogon.SelectSingleNode(".//*[local-name()='CommandLine']")
-    $cmdText = if ($cmd) { $cmd.InnerText } else { '' }
-    Assert ($cmdText -like '*AUTOBOOT_OK*') "FirstLogonCommands writes the AUTOBOOT_OK marker (got: '$cmdText')"
+    # sshd setup also runs in FirstLogonCommands, so check all commands rather
+    # than assuming the COM1 marker is the first one.
+    $cmdText = ($firstLogon.SelectNodes(".//*[local-name()='CommandLine']") |
+        ForEach-Object { $_.InnerText }) -join ' '
+    Assert ($cmdText -like '*AUTOBOOT_OK*') 'FirstLogonCommands writes the AUTOBOOT_OK marker'
     Assert ($cmdText -like '*COM1*') 'marker is written to COM1 (the boot test serial port)'
 
     # A different index must flow through unchanged.

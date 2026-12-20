@@ -187,18 +187,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # ISOs built by mkiso.ps1 now carry an OpenSSH specialize command in their
-          # own answer file (no answer-file overrides or ISO patching: those
-          # broke the hidden oscdimg EFI boot catalog). Fail fast on older ISOs.
+          # ISOs built by mkiso.ps1 now install sshd via FirstLogonCommands
+          # (proven to execute; specialize RunSynchronousCommands did not).
+          # Fail fast on older ISOs.
           $iso = Join-Path $env:RUNNER_TEMP 'iso/source.iso'
           $extract = Join-Path $env:RUNNER_TEMP 'unattend-extract'
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           & 7z e "-o$extract" $iso 'autounattend.xml' -y | Out-Null
           $text = Get-Content -LiteralPath (Join-Path $extract 'autounattend.xml') -Raw
-          if ($text -notmatch 'OpenSSH.Server' -or $text -notmatch 'RunSynchronousCommand') {
-            throw 'This ISO predates the OpenSSH specialize commands; rebuild it with build-final-isos.yml first.'
+          if ($text -notmatch 'OpenSSH.Server' -or $text -notmatch 'FirstLogonCommands') {
+            throw 'This ISO predates the OpenSSH first-logon commands; rebuild it with build-final-isos.yml first.'
           }
-          Write-Host 'ISO answer file installs and starts sshd during specialize.'
+          Write-Host 'ISO answer file installs and starts sshd at first logon.'
 
       - name: Init Packer plugin
         working-directory: packer
