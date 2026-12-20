@@ -89,7 +89,8 @@ Write-Host '--- 4b. Packer can reach the guest (WinRM answer-file override) ---'
 # answer file, preserving /IMAGE/INDEX, ProductKey and password.
 Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM into the ISO answer file'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
-Assert ($hcl -match 'floppy_files') 'Packer mounts the overriding answer file on the floppy (Setup searches A: first)'
+Assert ($workflow -match 'xorriso.*-boot_image any replay') 'workflow rebuilds the ISO with the answer file and replays its boot catalog'
+Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
@@ -106,12 +107,10 @@ $inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to
 Assert ($inject -match 'RunSynchronousCommand') 'WinRM is enabled in the specialize pass'
 Assert ($inject -match "settings\[@pass='specialize'\]") 'specialize settings node is targeted'
 Assert ($inject -match 'Microsoft-Windows-Deployment') 'deployment component is used for specialize'
-Assert ($inject -match 'cmd /c A:\winrm.cmd') 'specialize Path is a trivial stub (no fragile nested quotes)'
 Assert ($inject -match "CreateAttribute\('wcm', 'action'") 'injected node uses the wcm:action prefix'
-$stub = Get-Content -LiteralPath (Join-Path $root 'packer/http/winrm.cmd') -Raw
-Assert ($stub -match 'Enable-PSRemoting') 'winrm.cmd enables PSRemoting'
-Assert ($stub -match 'localport=5985') 'winrm.cmd opens the WinRM firewall port'
-Assert ($hcl -match 'winrm\.cmd') 'winrm.cmd is included on the floppy'
+Assert ($inject -match 'Enable-PSRemoting') 'specialize command enables PSRemoting'
+Assert ($inject -match 'localport=5985') 'specialize command opens the WinRM firewall port'
+Assert ($inject -match '\$commands = @\(') 'specialize commands are simple, individually quoted paths'
 
 Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'
 Assert ($workflow -match 'zstd|gzip') 'workflow compresses the raw image'

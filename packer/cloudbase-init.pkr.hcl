@@ -160,14 +160,9 @@ source "qemu" "windows" {
   winrm_use_ntlm = false
   winrm_timeout  = "45m"
 
-  # Windows Setup searches removable media (A:) for \autounattend.xml before
-  # the ISO, and applies it to the install. A second IDE CD is not treated as
-  # removable media, so cd_files alone never enabled WinRM. Put the overriding
-  # answer file on the floppy, where Setup's implicit search will find it.
-  floppy_files = [
-    "${path.root}/http/autounattend.xml",
-    "${path.root}/http/winrm.cmd",
-  ]
+  # The workflow rebuilds the source ISO (xorriso -boot_image any replay)
+  # with the WinRM-enabled autounattend.xml baked in, so Setup sees exactly
+  # one answer file. No removable-media precedence games.
 
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
   # Packer invokes this over WinRM at the end of the build.

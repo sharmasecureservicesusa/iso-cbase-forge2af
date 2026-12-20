@@ -128,7 +128,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full zstd jq curl imagemagick socat
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage xorriso p7zip-full zstd jq curl imagemagick socat
           curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
             | sudo tee /etc/apt/sources.list.d/hashicorp.list
@@ -200,6 +200,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'packer/http' | Out-Null
           & (Join-Path $env:GITHUB_WORKSPACE 'packer/scripts/add-winrm-to-unattend.ps1') `
             -InputPath $orig -OutputPath (Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml')
+
+          # Rebuild the install ISO itself with the modified answer file, so
+          # Windows Setup has exactly one autounattend.xml and no precedence
+          # ambiguity between boot media, removable media and config drives.
+          # Grow the existing ISO in place: replace /autounattend.xml and
+          # replay its El Torito/UEFI boot catalog. Avoids extracting 8+ GiB.
+          $answer = Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml'
+          $rebuilt = Join-Path $env:RUNNER_TEMP 'iso/packer.iso'
+          & xorriso -indev $iso -outdev $rebuilt -boot_image any replay `
+            -map $answer /autounattend.xml -commit 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "xorriso rebuild exited $LASTEXITCODE" }
+          Move-Item -LiteralPath $rebuilt -Destination $iso -Force
+          Write-Host "Rebuilt $iso with the WinRM-enabled autounattend.xml"
 
       - name: Init Packer plugin
         working-directory: packer
