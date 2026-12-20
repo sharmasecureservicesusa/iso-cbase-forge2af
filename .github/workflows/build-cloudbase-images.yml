@@ -208,9 +208,12 @@ jobs:
           # replay its El Torito/UEFI boot catalog. Avoids extracting 8+ GiB.
           $answer = Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml'
           $rebuilt = Join-Path $env:RUNNER_TEMP 'iso/packer.iso'
-          & xorriso -indev $iso -outdev $rebuilt -boot_image any replay `
-            -map $answer /autounattend.xml -commit 2>&1 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "xorriso rebuild exited $LASTEXITCODE" }
+          & xorriso -indev $iso -outdev $rebuilt -blank as_needed -boot_image any replay `
+            -map $answer /autounattend.xml -commit 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/xorriso.log"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$env:RUNNER_TEMP/xorriso.log" -Tail 60
+            throw "xorriso rebuild exited $LASTEXITCODE"
+          }
           Move-Item -LiteralPath $rebuilt -Destination $iso -Force
           Write-Host "Rebuilt $iso with the WinRM-enabled autounattend.xml"
 
