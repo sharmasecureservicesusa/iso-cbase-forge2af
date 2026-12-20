@@ -43,7 +43,9 @@ Assert ($workflow -match 'packer (init|validate|build)') 'workflow runs packer i
 Assert ($hcl -match 'source\s+"qemu"\s+"windows"') 'Packer uses the qemu builder'
 Assert ($hcl -match 'accelerator\s*=\s*"kvm"') 'Packer uses KVM acceleration'
 Assert ($hcl -match 'format\s*=\s*"raw"') 'Packer outputs a raw image'
-Assert ($hcl -match 'communicator\s*=\s*"winrm"') 'Packer connects over WinRM'
+Assert ($hcl -match 'communicator\s*=\s*"ssh"') 'Packer connects over SSH'
+Assert ($hcl -match 'ssh_username' -and $hcl -match 'ssh_password') 'SSH credentials come from the admin password secret'
+Assert ($hcl -match 'hostfwd=tcp::\{\{ \.SSHHostPort \}\}-:22') 'QEMU forwards the communicator port to sshd'
 Assert ($hcl -match 'shutdown_command.*winuup-sysprep') 'sysprep is the shutdown command'
 
 Write-Host '--- 2. Cloudbase-Init is configured for first boot + sysprep ---'
@@ -83,24 +85,22 @@ Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer 
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
 
-Write-Host '--- 4b. Packer can reach the guest (WinRM in the ISO answer file) ---'
-# ISOs built by mkiso.ps1 carry WinRM specialize commands; overriding the
-# answer file via cd_files/floppy_files, or patching the ISO with xorriso,
-# either never applied or broke oscdimg's hidden EFI boot catalog.
-Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without WinRM'
+Write-Host '--- 4b. Packer can reach the guest (SSH in the ISO answer file) ---'
+# WinRM advertised only Negotiate, which go-winrm (Basic-only) cannot use;
+# patching the ISO with xorriso also broke oscdimg's hidden EFI boot catalog.
+Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without the SSH setup'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
 Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
 $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
-Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes a WinRM specialize command into the ISO'
-Assert ($mkiso -match 'winrm\.cmd') 'answer file calls a short cmd stub instead of fragile nested quotes'
-Assert ($hcl -match 'floppy_files') 'Packer ships the WinRM scripts on the floppy'
-$setup = Get-Content -LiteralPath (Join-Path $root 'packer/http/winrm.ps1') -Raw
-# WinRM advertised only Negotiate -> go-winrm (Basic only) got 401.
-Assert ($setup -match 'Basic=') 'winrm.ps1 enables Basic auth'
-Assert ($setup -match 'AllowUnencrypted') 'winrm.ps1 allows unencrypted HTTP'
-Assert ($setup -match 'localport=5985') 'winrm.ps1 opens the WinRM firewall port'
-Assert ($setup -match 'LocalAccountTokenFilterPolicy') 'winrm.ps1 allows remote auth with a local Administrator'
-Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
+Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes an OpenSSH specialize command into the ISO'
+Assert ($mkiso -match 'ssh\.cmd') 'answer file calls a short cmd stub instead of fragile nested quotes'
+Assert ($hcl -match 'floppy_files') 'Packer ships the SSH setup scripts on the floppy'
+$setup = Get-Content -LiteralPath (Join-Path $root 'packer/http/ssh.ps1') -Raw
+Assert ($setup -match "OpenSSH.Server") 'ssh.ps1 installs the OpenSSH Server capability'
+Assert ($setup -match 'PasswordAuthentication yes') 'ssh.ps1 enables password auth for Packer'
+Assert ($setup -match 'localport=22') 'ssh.ps1 opens the SSH firewall port'
+Assert ($setup -match 'Set-Service sshd') 'ssh.ps1 starts sshd automatically'
+Assert ($hcl -notmatch 'winrm_|communicator\s*=\s*"winrm"') 'no WinRM communicator left'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
 Assert ($hcl -match '-boot", "order=d') 'QEMU is forced to boot from the install ISO CD'

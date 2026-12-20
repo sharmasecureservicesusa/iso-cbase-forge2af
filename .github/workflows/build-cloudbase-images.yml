@@ -187,7 +187,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # ISOs built by mkiso.ps1 now carry WinRM specialize commands in their
+          # ISOs built by mkiso.ps1 now carry an OpenSSH specialize command in their
           # own answer file (no answer-file overrides or ISO patching: those
           # broke the hidden oscdimg EFI boot catalog). Fail fast on older ISOs.
           $iso = Join-Path $env:RUNNER_TEMP 'iso/source.iso'
@@ -195,10 +195,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           & 7z e "-o$extract" $iso 'autounattend.xml' -y | Out-Null
           $text = Get-Content -LiteralPath (Join-Path $extract 'autounattend.xml') -Raw
-          if ($text -notmatch 'winrm\.cmd' -or $text -notmatch 'RunSynchronousCommand') {
-            throw 'This ISO predates the WinRM specialize command; rebuild it with build-final-isos.yml first.'
+          if ($text -notmatch 'ssh\.cmd' -or $text -notmatch 'RunSynchronousCommand') {
+            throw 'This ISO predates the OpenSSH specialize command; rebuild it with build-final-isos.yml first.'
           }
-          Write-Host 'ISO answer file calls the Packer WinRM setup from the floppy.'
+          Write-Host 'ISO answer file calls the Packer SSH setup from the floppy.'
 
       - name: Init Packer plugin
         working-directory: packer
@@ -229,17 +229,12 @@ jobs:
                   rm -f "$SHOT"
                 fi
               fi
-              # Probe the host-forwarded WinRM port: distinguishes a guest
-              # with no listener (connection refused) from an auth rejection.
+              # Probe the host-forwarded SSH port: distinguishes a guest with
+              # no sshd (connection refused) from one that is listening.
               PORT=$(grep -oE 'hostfwd=tcp::[0-9]+' "$RUNNER_TEMP/packer.log" 2>/dev/null | tail -1 | cut -d: -f3)
               if [ -n "$PORT" ]; then
-                echo "[probe $i] $(date -u +%H:%M:%S) port=$PORT" >> "$RUNNER_TEMP/winrm-probe.log"
-                curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$PORT/wsman" >> "$RUNNER_TEMP/winrm-probe.log" 2>&1 || true
-                echo >> "$RUNNER_TEMP/winrm-probe.log"
-                curl -s -i --max-time 8 -X POST -H 'Content-Type: application/soap+xml;charset=UTF-8' \
-                  --data '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"/>' \
-                  "http://127.0.0.1:$PORT/wsman" 2>&1 | grep -iE 'HTTP/|WWW-Authenticate|Content-Type|Server:' \
-                  >> "$RUNNER_TEMP/winrm-probe.log" || true
+                BANNER=$(timeout 5 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT; head -c 200 <&3" 2>/dev/null || echo 'no-ssh')
+                echo "[probe $i] $(date -u +%H:%M:%S) port=$PORT banner=$BANNER" >> "$RUNNER_TEMP/ssh-probe.log"
               fi
             done
           ) >/dev/null 2>&1 &
@@ -336,8 +331,8 @@ jobs:
           if [ -f "$RUNNER_TEMP/screenshot.pid" ]; then kill "$(cat "$RUNNER_TEMP/screenshot.pid")" 2>/dev/null || true; fi
           echo '=== Guest screenshots captured ==='
           ls -la "$RUNNER_TEMP"/guest-*.png 2>/dev/null
-          echo '=== WinRM probe ==='
-          cat "$RUNNER_TEMP/winrm-probe.log" 2>/dev/null | tail -40
+          echo '=== SSH probe ==='
+          cat "$RUNNER_TEMP/ssh-probe.log" 2>/dev/null | tail -40
           echo '=== Packer QEMU command ==='
           grep -E 'qemu-system-x86|Executing:|Starting VM' "$RUNNER_TEMP/packer.log" | tail -20
           echo '=== Packer log tail ==='
@@ -355,7 +350,7 @@ jobs:
           path: |
             ${{ runner.temp }}/packer.log
             ${{ runner.temp }}/packer-output/serial.log
-            ${{ runner.temp }}/winrm-probe.log
+            ${{ runner.temp }}/ssh-probe.log
             ${{ runner.temp }}/guest-*.png
           if-no-files-found: ignore
           retention-days: 7

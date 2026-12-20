@@ -4,6 +4,12 @@
 into a generalized, compressed raw disk image using HashiCorp Packer's
 QEMU/KVM builder on `ubuntu-24.04-16core` (16 vCPU / 64 GB / 600 GB SSD).
 
+Packer uses the **SSH communicator** (WinRM only advertised `Negotiate`, which
+its Basic-only client cannot authenticate with). The install ISO's
+`autounattend.xml` runs `cmd /c A:\ssh.cmd` in the specialize pass; `ssh.cmd` /
+`ssh.ps1` are supplied on the floppy by the workflow and install OpenSSH Server
+before Packer starts polling.
+
 ## What is baked (generalizable)
 
 From `servercoredeploy.ps1`, `winssh.ps1` and `tailscale.ps1`:

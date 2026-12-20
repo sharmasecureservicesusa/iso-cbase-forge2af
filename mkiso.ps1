@@ -979,19 +979,17 @@ $productKeyXml
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <TimeZone>UTC</TimeZone>
     </component>
-    <!-- WinRM for HashiCorp Packer's communicator. The specialize pass runs as
-         SYSTEM during Setup, so the listener exists before Packer polls; the
-         FirstLogonCommands below would be too late. Simple cmd.exe paths with
-         no nested quoting, since Setup parses these from the answer file. -->
+    <!-- OpenSSH Server for HashiCorp Packer's SSH communicator. The specialize
+         pass runs as SYSTEM during Setup, so sshd is up before Packer polls.
+         WinRM only offered Negotiate, which go-winrm cannot authenticate with. -->
     <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <RunSynchronous>
-        <!-- Packer's WinRM communicator needs Basic auth over unencrypted HTTP.
-             The commands live in winrm.ps1 on the floppy shipped by the Packer
-             workflow; a single short Path avoids answer-file quote fragility. -->
+        <!-- A single short Path avoids answer-file quote fragility; ssh.ps1 is
+             shipped on the floppy by the Packer workflow. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>cmd /c A:\winrm.cmd</Path>
-          <Description>Enable WinRM for Packer</Description>
+          <Path>cmd /c A:\ssh.cmd</Path>
+          <Description>Enable OpenSSH Server for Packer</Description>
           <WillReboot>Never</WillReboot>
         </RunSynchronousCommand>
       </RunSynchronous>
