@@ -981,15 +981,34 @@ $productKeyXml
     </component>
     <!-- OpenSSH Server for HashiCorp Packer's SSH communicator. The specialize
          pass runs as SYSTEM during Setup, so sshd is up before Packer polls.
-         WinRM only offered Negotiate, which go-winrm cannot authenticate with. -->
+         WinRM only offered Negotiate, which go-winrm cannot authenticate with.
+         Each Path is a self-contained command with no nested quotes and no
+         external script: RunSynchronousCommand works here, but floppy-drive
+         paths do not resolve at this stage. -->
     <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <RunSynchronous>
-        <!-- A single short Path avoids answer-file quote fragility; ssh.ps1 is
-             shipped on the floppy by the Packer workflow. -->
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>cmd /c A:\ssh.cmd</Path>
-          <Description>Enable OpenSSH Server for Packer</Description>
+          <Path>powershell -NoProfile -Command Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0</Path>
+          <Description>Install OpenSSH Server capability (1)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>powershell -NoProfile -Command Set-Service -Name sshd -StartupType Automatic</Path>
+          <Description>Set sshd to start automatically (2)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Path>cmd /c netsh advfirewall firewall add rule name=OpenSSH22 dir=in action=allow protocol=TCP localport=22</Path>
+          <Description>Open SSH port 22 (3)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>powershell -NoProfile -Command Start-Service -Name sshd</Path>
+          <Description>Start sshd before Packer polls (4)</Description>
           <WillReboot>Never</WillReboot>
         </RunSynchronousCommand>
       </RunSynchronous>

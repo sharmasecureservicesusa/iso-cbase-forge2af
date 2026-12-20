@@ -88,18 +88,19 @@ Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow source
 Write-Host '--- 4b. Packer can reach the guest (SSH in the ISO answer file) ---'
 # WinRM advertised only Negotiate, which go-winrm (Basic-only) cannot use;
 # patching the ISO with xorriso also broke oscdimg's hidden EFI boot catalog.
+# RunSynchronousCommand works, but A:\ floppy paths do not resolve in
+# specialize, so all SSH commands must be self-contained.
 Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without the SSH setup'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
 Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
 $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
-Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes an OpenSSH specialize command into the ISO'
-Assert ($mkiso -match 'ssh\.cmd') 'answer file calls a short cmd stub instead of fragile nested quotes'
-Assert ($hcl -match 'floppy_files') 'Packer ships the SSH setup scripts on the floppy'
-$setup = Get-Content -LiteralPath (Join-Path $root 'packer/http/ssh.ps1') -Raw
-Assert ($setup -match "OpenSSH.Server") 'ssh.ps1 installs the OpenSSH Server capability'
-Assert ($setup -match 'PasswordAuthentication yes') 'ssh.ps1 enables password auth for Packer'
-Assert ($setup -match 'localport=22') 'ssh.ps1 opens the SSH firewall port'
-Assert ($setup -match 'Set-Service sshd') 'ssh.ps1 starts sshd automatically'
+Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes OpenSSH specialize commands into the ISO'
+Assert ($mkiso -match 'Add-WindowsCapability.*OpenSSH.Server') 'answer file installs OpenSSH Server'
+Assert ($mkiso -match 'Start-Service -Name sshd') 'answer file starts sshd before Packer polls'
+Assert ($mkiso -match 'localport=22') 'answer file opens the SSH firewall port'
+Assert (-not $mkiso.Contains('A:')) 'no floppy drive references in the answer file'
+Assert ($mkiso -notmatch 'ssh\.cmd') 'no floppy script dependencies in the answer file'
+Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
 Assert ($hcl -notmatch 'winrm_|communicator\s*=\s*"winrm"') 'no WinRM communicator left'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.

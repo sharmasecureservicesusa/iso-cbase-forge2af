@@ -195,10 +195,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           & 7z e "-o$extract" $iso 'autounattend.xml' -y | Out-Null
           $text = Get-Content -LiteralPath (Join-Path $extract 'autounattend.xml') -Raw
-          if ($text -notmatch 'ssh\.cmd' -or $text -notmatch 'RunSynchronousCommand') {
-            throw 'This ISO predates the OpenSSH specialize command; rebuild it with build-final-isos.yml first.'
+          if ($text -notmatch 'OpenSSH.Server' -or $text -notmatch 'RunSynchronousCommand') {
+            throw 'This ISO predates the OpenSSH specialize commands; rebuild it with build-final-isos.yml first.'
           }
-          Write-Host 'ISO answer file calls the Packer SSH setup from the floppy.'
+          Write-Host 'ISO answer file installs and starts sshd during specialize.'
 
       - name: Init Packer plugin
         working-directory: packer
