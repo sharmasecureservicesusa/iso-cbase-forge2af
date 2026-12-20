@@ -236,6 +236,10 @@ jobs:
                 echo "[probe $i] $(date -u +%H:%M:%S) port=$PORT" >> "$RUNNER_TEMP/winrm-probe.log"
                 curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$PORT/wsman" >> "$RUNNER_TEMP/winrm-probe.log" 2>&1 || true
                 echo >> "$RUNNER_TEMP/winrm-probe.log"
+                curl -s -i --max-time 8 -X POST -H 'Content-Type: application/soap+xml;charset=UTF-8' \
+                  --data '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"/>' \
+                  "http://127.0.0.1:$PORT/wsman" 2>&1 | grep -iE 'HTTP/|WWW-Authenticate|Content-Type|Server:' \
+                  >> "$RUNNER_TEMP/winrm-probe.log" || true
               fi
             done
           ) >/dev/null 2>&1 &
