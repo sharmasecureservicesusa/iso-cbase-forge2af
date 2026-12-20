@@ -1,0 +1,191 @@
+name: Diagnose answer-file specialize pass
+
+# Troubleshooting workflow: boot one final ISO from MEGA S4 under QEMU/KVM,
+# let Windows Setup complete, shut down cleanly, then read the guest's Setup
+# logs OFFLINE by mounting the raw NTFS disk with libguestfs. This reveals
+# exactly what happened to autounattend.xml's RunSynchronousCommands without
+# needing a working SSH/WinRM communicator (which is the thing under test).
+#
+# Output: an artifact with setupact.log, setuperr.log and the serial log.
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso:
+        description: 'S4 object name to boot, e.g. win-enterprise-2026-20261220214038.iso'
+        required: true
+        type: string
+      runner:
+        description: 'GitHub-hosted larger runner label.'
+        required: false
+        type: choice
+        options: [ubuntu-24.04-16core, ubu32C128M1200gb]
+        default: ubuntu-24.04-16core
+      wait_minutes:
+        description: 'How long to let Setup run before powering down.'
+        required: false
+        type: string
+        default: '35'
+
+permissions:
+  contents: read
+
+env:
+  S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+  S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+  S4_BUCKET: ${{ secrets.S4_BUCKET }}
+  S4_ENDPOINT: ${{ secrets.S4_ENDPOINT }}
+
+jobs:
+  diagnose:
+    name: Inspect specialize logs
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm socat \
+            libguestfs-tools jq curl imagemagick
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; ls -l /dev/kvm; fi
+          # libguestfs needs a usable appliance/kernel; build the appliance cache.
+          sudo guestfish -a /dev/null run 2>/dev/null || true
+
+      - name: Download ISO from MEGA S4
+        shell: bash
+        env:
+          ISO_NAME: ${{ inputs.iso }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="$S4_ENDPOINT"
+          case "$ENDPOINT" in http://*|https://*) ;; *) ENDPOINT="https://$ENDPOINT" ;; esac
+          export RCLONE_CONFIG_S4_TYPE=s3
+          export RCLONE_CONFIG_S4_PROVIDER=Mega
+          export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+          export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+          export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+          export RCLONE_CONFIG_S4_REGION=us-east-1
+          export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
+          export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
+          mkdir -p "$RUNNER_TEMP/diag/iso" "$RUNNER_TEMP/diag/logs"
+          rclone copyto "S4:$S4_BUCKET/winuup/$ISO_NAME" "$RUNNER_TEMP/diag/iso/source.iso" \
+            --s3-chunk-size 64M --transfers 1 --checkers 1
+          stat -c 'ISO %n (%s bytes)' "$RUNNER_TEMP/diag/iso/source.iso"
+
+      - name: Boot ISO under QEMU and capture Setup
+        shell: bash
+        env:
+          WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/diag"
+          ISO="$W/iso/source.iso"
+          DISK="$W/disk.raw"
+
+          # Secure Boot OVMF + TPM for Windows 11, matching ci/boot-to-desktop.sh.
+          CODE=/usr/share/OVMF/OVMF_CODE_4M.ms.fd
+          VARS=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+          [ -f "$CODE" ] && [ -f "$VARS" ] || { CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; VARS=/usr/share/OVMF/OVMF_VARS_4M.fd; }
+          cp -f "$VARS" "$W/OVMF_VARS.fd"
+          qemu-img create -f raw "$DISK" 40G >/dev/null
+
+          mkdir -p "$W/tpm"
+          swtpm socket --tpm2 --tpmstate dir="$W/tpm" \
+            --ctrl type=unixio,path="$W/swtpm.sock" --log file="$W/swtpm.log",level=20 &
+          SWTPM=$!
+          for _ in $(seq 1 20); do [ -S "$W/swtpm.sock" ] && break; sleep 1; done
+
+          echo "Booting with OVMF $CODE"
+          qemu-system-x86_64 \
+            -machine q35,accel=kvm -cpu host -smp 4 -m 8192 \
+            -blockdev driver=file,filename="$DISK",node-name=disk_file \
+            -blockdev driver=raw,file=disk_file,node-name=disk_img \
+            -device virtio-blk-pci,drive=disk_img,bootindex=0 \
+            -blockdev driver=file,filename="$ISO",node-name=iso_file,read-only=on \
+            -blockdev driver=raw,file=iso_file,node-name=iso_img,read-only=on \
+            -device ide-cd,drive=iso_img,bootindex=1 \
+            -drive if=pflash,format=raw,readonly=on,file="$CODE" \
+            -drive if=pflash,format=raw,file="$W/OVMF_VARS.fd" \
+            -chardev socket,id=chrtpm,path="$W/swtpm.sock" \
+            -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0 \
+            -netdev user,id=n0,hostfwd=tcp::2222-:22 \
+            -device virtio-net-pci,netdev=n0 \
+            -vga std -serial "file:$W/serial.log" -display none \
+            -monitor "unix:$W/mon.sock,server,nowait" \
+            -pidfile "$W/qemu.pid" -daemonize
+          for _ in $(seq 1 30); do [ -S "$W/mon.sock" ] && break; sleep 1; done
+
+          # Poll for an SSH banner and grab periodic screenshots while Setup runs.
+          DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          i=0
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            i=$((i + 1))
+            BANNER=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 100 <&3' 2>/dev/null || echo none)
+            echo "$(date -u +%H:%M:%S) ssh_banner=$BANNER" >> "$W/ssh-banner.log"
+            echo "screendump $W/shot.ppm" | socat - "UNIX-CONNECT:$W/mon.sock" >/dev/null 2>&1 || true
+            [ -f "$W/shot.ppm" ] && convert "$W/shot.ppm" "$W/logs/shot-$i.png" 2>/dev/null || true
+            sleep 60
+          done
+
+          # Graceful ACPI shutdown so NTFS is clean, then stop swtpm.
+          echo system_powerdown | socat - "UNIX-CONNECT:$W/mon.sock" >/dev/null 2>&1 || true
+          for _ in $(seq 1 60); do
+            kill -0 "$(cat "$W/qemu.pid")" 2>/dev/null || break
+            sleep 3
+          done
+          if kill -0 "$(cat "$W/qemu.pid")" 2>/dev/null; then
+            echo "QEMU did not power down; forcing quit"
+            echo quit | socat - "UNIX-CONNECT:$W/mon.sock" >/dev/null 2>&1 || true
+            sleep 5
+          fi
+          kill "$SWTPM" 2>/dev/null || true
+          cp -f "$W/serial.log" "$W/logs/serial.log" || true
+          cp -f "$W/ssh-banner.log" "$W/logs/ssh-banner.log" || true
+          echo "QEMU stopped; disk is $(stat -c %s "$DISK") bytes"
+
+      - name: Read guest Setup logs offline with libguestfs
+        shell: bash
+        run: |
+          set -uo pipefail
+          W="$RUNNER_TEMP/diag"
+          DISK="$W/disk.raw"
+          OUT="$W/logs"
+          export LIBGUESTFS_BACKEND=direct
+
+          for p in /Windows/Panther/UnattendGC/setupact.log \
+                   /Windows/Panther/setupact.log \
+                   /Windows/Panther/setuperr.log \
+                   /Windows/Panther/UnattendGC/setuperr.log \
+                   /Windows/Temp/winuup-ssh.log; do
+            name=$(basename "$p")
+            echo "=== $p ==="
+            if guestfish --ro -a "$DISK" -i cat "$p" > "$OUT/$name" 2>"$OUT/guestfish.err"; then
+              echo "read $(wc -l < "$OUT/$name") lines"
+            else
+              echo "not present" >> "$OUT/guestfish.err"
+              rm -f "$OUT/$name"
+            fi
+          done
+
+          echo '=== RunSynchronous / sshd / errors in setupact.log ==='
+          if [ -f "$OUT/setupact.log" ]; then
+            grep -inE 'RunSynchronous|sshd|OpenSSH|Add-WindowsCapability|Start-Service|error|failed|0x[0-9a-f]{8}' \
+              "$OUT/setupact.log" | tail -120 | tee "$OUT/specialize-findings.txt" || true
+          fi
+          echo '=== setuperr.log ==='
+          cat "$OUT/setuperr.log" 2>/dev/null | tail -80 || true
+          echo '=== serial log ==='
+          tail -c 4000 "$OUT/serial.log" 2>/dev/null || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: specialize-logs
+          path: ${{ runner.temp }}/diag/logs/
+          if-no-files-found: warn
+          retention-days: 7
