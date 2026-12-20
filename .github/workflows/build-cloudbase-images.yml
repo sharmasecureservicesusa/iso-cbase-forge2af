@@ -128,7 +128,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage xorriso p7zip-full zstd jq curl imagemagick socat
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full zstd jq curl imagemagick socat
           curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
             | sudo tee /etc/apt/sources.list.d/hashicorp.list
@@ -183,41 +183,22 @@ jobs:
           echo "code=/usr/share/OVMF/OVMF_CODE_4M.fd" >> "$GITHUB_OUTPUT"
           echo "vars=/usr/share/OVMF/OVMF_VARS_4M.fd" >> "$GITHUB_OUTPUT"
 
-      - name: Build Packer answer-file CD (enable WinRM)
+      - name: Verify ISO is Packer-ready
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Windows Setup prefers \autounattend.xml on removable media. Take
-          # the ISO's own answer file (preserving /IMAGE/INDEX, ProductKey and
-          # the Administrator password) and add a WinRM FirstLogonCommand so
-          # Packer's communicator can connect.
+          # ISOs built by mkiso.ps1 now carry WinRM specialize commands in their
+          # own answer file (no answer-file overrides or ISO patching: those
+          # broke the hidden oscdimg EFI boot catalog). Fail fast on older ISOs.
           $iso = Join-Path $env:RUNNER_TEMP 'iso/source.iso'
           $extract = Join-Path $env:RUNNER_TEMP 'unattend-extract'
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           & 7z e "-o$extract" $iso 'autounattend.xml' -y | Out-Null
-          $orig = Join-Path $extract 'autounattend.xml'
-          if (-not (Test-Path -LiteralPath $orig)) { throw 'ISO has no autounattend.xml at its root' }
-          New-Item -ItemType Directory -Force -Path 'packer/http' | Out-Null
-          & (Join-Path $env:GITHUB_WORKSPACE 'packer/scripts/add-winrm-to-unattend.ps1') `
-            -InputPath $orig -OutputPath (Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml')
-
-          # Rebuild the install ISO itself with the modified answer file, so
-          # Windows Setup has exactly one autounattend.xml and no precedence
-          # ambiguity between boot media, removable media and config drives.
-          # Grow the existing ISO: replace /autounattend.xml while KEEPING the
-          # existing El Torito catalog verbatim. oscdimg produced a hidden EFI
-          # boot image, which '-boot_image any replay' cannot reconstruct
-          # ('not a data file in the ISO filesystem'); 'keep' preserves it.
-          $answer = Join-Path $env:GITHUB_WORKSPACE 'packer/http/autounattend.xml'
-          $rebuilt = Join-Path $env:RUNNER_TEMP 'iso/packer.iso'
-          & xorriso -indev $iso -outdev $rebuilt -boot_image any keep `
-            -map $answer /autounattend.xml -commit 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/xorriso.log"
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content "$env:RUNNER_TEMP/xorriso.log" -Tail 60
-            throw "xorriso rebuild exited $LASTEXITCODE"
+          $text = Get-Content -LiteralPath (Join-Path $extract 'autounattend.xml') -Raw
+          if ($text -notmatch 'Enable-PSRemoting' -or $text -notmatch 'RunSynchronousCommand') {
+            throw 'This ISO predates the WinRM specialize commands; rebuild it with build-final-isos.yml first.'
           }
-          Move-Item -LiteralPath $rebuilt -Destination $iso -Force
-          Write-Host "Rebuilt $iso with the WinRM-enabled autounattend.xml"
+          Write-Host 'ISO answer file already enables WinRM during specialize.'
 
       - name: Init Packer plugin
         working-directory: packer

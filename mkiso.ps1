@@ -979,6 +979,50 @@ $productKeyXml
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
       <TimeZone>UTC</TimeZone>
     </component>
+    <!-- WinRM for HashiCorp Packer's communicator. The specialize pass runs as
+         SYSTEM during Setup, so the listener exists before Packer polls; the
+         FirstLogonCommands below would be too late. Simple cmd.exe paths with
+         no nested quoting, since Setup parses these from the answer file. -->
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>powershell -NoProfile -Command Enable-PSRemoting -Force -SkipNetworkProfileCheck</Path>
+          <Description>Enable WinRM for Packer (1)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>cmd /c winrm quickconfig -q</Path>
+          <Description>Enable WinRM for Packer (2)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Path>cmd /c winrm set winrm/config/service/auth @{Basic="true"}</Path>
+          <Description>Enable WinRM Basic auth for Packer (3)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>cmd /c winrm set winrm/config/service @{AllowUnencrypted="true"}</Path>
+          <Description>Allow unencrypted WinRM for Packer (4)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>5</Order>
+          <Path>cmd /c netsh advfirewall firewall add rule name=WinRM5985 dir=in action=allow protocol=TCP localport=5985</Path>
+          <Description>Open WinRM port for Packer (5)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>6</Order>
+          <Path>cmd /c sc config WinRM start= auto</Path>
+          <Description>Make WinRM start automatically (6)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
   </settings>
   <settings pass="oobeSystem">
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">

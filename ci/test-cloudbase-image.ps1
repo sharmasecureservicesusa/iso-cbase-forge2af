@@ -83,14 +83,18 @@ Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer 
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
 
-Write-Host '--- 4b. Packer can reach the guest (WinRM answer-file override) ---'
-# The ISO's autounattend.xml has no WinRM listener, so Packer's WinRM
-# communicator times out. An overriding CD is generated from the ISO's own
-# answer file, preserving /IMAGE/INDEX, ProductKey and password.
-Assert ($workflow -match 'add-winrm-to-unattend\.ps1') 'workflow injects WinRM into the ISO answer file'
-Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO'
-Assert ($workflow -match 'xorriso.*-boot_image any keep') 'workflow rebuilds the ISO with the answer file, keeping the hidden EFI boot catalog'
+Write-Host '--- 4b. Packer can reach the guest (WinRM in the ISO answer file) ---'
+# ISOs built by mkiso.ps1 carry WinRM specialize commands; overriding the
+# answer file via cd_files/floppy_files, or patching the ISO with xorriso,
+# either never applied or broke oscdimg's hidden EFI boot catalog.
+Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without WinRM'
+Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
+Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
 Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
+$mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
+Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes WinRM specialize commands into the ISO'
+Assert ($mkiso -match 'Enable-PSRemoting') 'generated answer file enables PSRemoting'
+Assert ($mkiso -match 'localport=5985') 'generated answer file opens the WinRM firewall port'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
@@ -103,14 +107,7 @@ Assert ($workflow -match 'steps\.ovmf\.outputs\.code') 'detected OVMF code is pa
 Assert ($hcl -match 'efi_firmware_code\s*=\s*var\.ovmf_code') 'HCL uses the selected OVMF code'
 Assert ($workflow -match 'guest-\*\.png') 'guest console screenshots are captured on failure'
 Assert ($hcl -notmatch '\.EFIFirmwareCode|\.VNCDisplay') 'no unsupported qemuargs template variables'
-$inject = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/add-winrm-to-unattend.ps1') -Raw
-Assert ($inject -match 'RunSynchronousCommand') 'WinRM is enabled in the specialize pass'
-Assert ($inject -match "settings\[@pass='specialize'\]") 'specialize settings node is targeted'
-Assert ($inject -match 'Microsoft-Windows-Deployment') 'deployment component is used for specialize'
-Assert ($inject -match "CreateAttribute\('wcm', 'action'") 'injected node uses the wcm:action prefix'
-Assert ($inject -match 'Enable-PSRemoting') 'specialize command enables PSRemoting'
-Assert ($inject -match 'localport=5985') 'specialize command opens the WinRM firewall port'
-Assert ($inject -match '\$commands = @\(') 'specialize commands are simple, individually quoted paths'
+
 
 Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'
 Assert ($workflow -match 'zstd|gzip') 'workflow compresses the raw image'
