@@ -195,10 +195,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           & 7z e "-o$extract" $iso 'autounattend.xml' -y | Out-Null
           $text = Get-Content -LiteralPath (Join-Path $extract 'autounattend.xml') -Raw
-          if ($text -notmatch 'Enable-PSRemoting' -or $text -notmatch 'RunSynchronousCommand') {
-            throw 'This ISO predates the WinRM specialize commands; rebuild it with build-final-isos.yml first.'
+          if ($text -notmatch 'winrm\.cmd' -or $text -notmatch 'RunSynchronousCommand') {
+            throw 'This ISO predates the WinRM specialize command; rebuild it with build-final-isos.yml first.'
           }
-          Write-Host 'ISO answer file already enables WinRM during specialize.'
+          Write-Host 'ISO answer file calls the Packer WinRM setup from the floppy.'
 
       - name: Init Packer plugin
         working-directory: packer

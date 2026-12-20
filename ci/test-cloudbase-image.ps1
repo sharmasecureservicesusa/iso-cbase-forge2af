@@ -90,12 +90,16 @@ Write-Host '--- 4b. Packer can reach the guest (WinRM in the ISO answer file) --
 Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without WinRM'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
 Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
-Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
 $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
-Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes WinRM specialize commands into the ISO'
-Assert ($mkiso -match 'Enable-PSRemoting') 'generated answer file enables PSRemoting'
-Assert ($mkiso -match 'localport=5985') 'generated answer file opens the WinRM firewall port'
-Assert ($mkiso -match 'LocalAccountTokenFilterPolicy') 'generated answer file allows remote auth with a local Administrator'
+Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes a WinRM specialize command into the ISO'
+Assert ($mkiso -match 'winrm\.cmd') 'answer file calls a short cmd stub instead of fragile nested quotes'
+Assert ($hcl -match 'floppy_files') 'Packer ships the WinRM scripts on the floppy'
+$setup = Get-Content -LiteralPath (Join-Path $root 'packer/http/winrm.ps1') -Raw
+# WinRM advertised only Negotiate -> go-winrm (Basic only) got 401.
+Assert ($setup -match 'Basic=') 'winrm.ps1 enables Basic auth'
+Assert ($setup -match 'AllowUnencrypted') 'winrm.ps1 allows unencrypted HTTP'
+Assert ($setup -match 'localport=5985') 'winrm.ps1 opens the WinRM firewall port'
+Assert ($setup -match 'LocalAccountTokenFilterPolicy') 'winrm.ps1 allows remote auth with a local Administrator'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
