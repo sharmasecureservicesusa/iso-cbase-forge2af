@@ -31,7 +31,9 @@ $nsm.AddNamespace('u', $ns)
 # user, which is too late (and can be skipped) for Packer's WinRM wait. Setup
 # runs the specialize pass synchronously with SYSTEM privileges, so a WinRM
 # listener is up before Packer starts polling.
-$winrmCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q; winrm set winrm/config/service/auth ''@{Basic=`"true`"}''; winrm set winrm/config/service ''@{AllowUnencrypted=`"true`"}''; winrm set winrm/config/winrs ''@{MaxMemoryPerShellMB=`"1024`"}''; Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true; New-NetFirewallRule -Name WinRM5985 -DisplayName WinRM5985 -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 5985 -ErrorAction SilentlyContinue; Set-Service WinRM -StartupType Automatic; Restart-Service WinRM"'
+# A long command with nested quotes/@{} is fragile in RunSynchronous/Path.
+# Keep Path trivial and put the real logic in a .cmd on the same floppy.
+$winrmCmd = 'cmd /c A:\winrm.cmd'
 
 $specialize = $doc.SelectSingleNode("//u:settings[@pass='specialize']", $nsm)
 if (-not $specialize) {
@@ -67,35 +69,6 @@ $runner.AppendChild($sync) | Out-Null
 $deploy.AppendChild($runner) | Out-Null
 $specialize.AppendChild($deploy) | Out-Null
 
-# --- keep a FirstLogonCommand too (belt and braces) -------------------------
-$flc = $doc.SelectSingleNode('//u:FirstLogonCommands', $nsm)
-if (-not $flc) { throw 'No FirstLogonCommands element in the source autounattend.xml' }
-
-# Highest order so it runs after any existing commands.
-$maxOrder = 0
-foreach ($n in $flc.SelectNodes('u:SynchronousCommand/u:Order', $nsm)) {
-    $v = 0
-    if ([int]::TryParse($n.InnerText, [ref]$v) -and $v -gt $maxOrder) { $maxOrder = $v }
-}
-
-$cmd = $doc.CreateElement('SynchronousCommand', $ns)
-# Use the wcm prefix (SetAttribute with a namespace URI generates a random
-# prefix like p5, which Windows Setup does not recognise for wcm:action).
-$act = $doc.CreateAttribute('wcm', 'action', 'http://schemas.microsoft.com/WMIConfig/2002/State')
-$act.Value = 'add'
-$cmd.Attributes.Append($act) | Out-Null
-foreach ($pair in @(
-    @('Order', ($maxOrder + 1).ToString()),
-    @('Description', 'Enable WinRM for Packer provisioning'),
-    @('CommandLine', 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q; winrm set winrm/config/service/auth ''@{Basic=`"true`"}''; winrm set winrm/config/service ''@{AllowUnencrypted=`"true`"}''; winrm set winrm/config/winrs ''@{MaxMemoryPerShellMB=`"1024`"}''; Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true; New-NetFirewallRule -Name WinRM5985 -DisplayName WinRM5985 -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 5985 -ErrorAction SilentlyContinue; Set-Service WinRM -StartupType Automatic; Restart-Service WinRM"'),
-    @('RequiresUserInput', 'false')
-)) {
-    $el = $doc.CreateElement($pair[0], $ns)
-    $el.InnerText = $pair[1]
-    $cmd.AppendChild($el) | Out-Null
-}
-$flc.AppendChild($cmd) | Out-Null
-
 $settings = New-Object System.Xml.XmlWriterSettings
 $settings.Encoding = New-Object System.Text.UTF8Encoding($false)
 $settings.Indent = $false
@@ -105,5 +78,5 @@ try { $doc.Save($w) } finally { $w.Dispose() }
 # Re-parse to prove the injected command did not break the document.
 $check = New-Object System.Xml.XmlDocument
 $check.Load($OutputPath)
-if (-not $check.SelectSingleNode('//u:FirstLogonCommands', $nsm)) { throw 'output lost FirstLogonCommands' }
-Write-Host "Wrote $OutputPath with a WinRM FirstLogonCommand (order $($maxOrder + 1))."
+if (-not $check.SelectSingleNode('//u:RunSynchronousCommand', $nsm)) { throw 'output lost the WinRM RunSynchronousCommand' }
+Write-Host "Wrote $OutputPath with a WinRM specialize command (cmd /c A:\winrm.cmd)."

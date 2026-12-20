@@ -164,7 +164,10 @@ source "qemu" "windows" {
   # the ISO, and applies it to the install. A second IDE CD is not treated as
   # removable media, so cd_files alone never enabled WinRM. Put the overriding
   # answer file on the floppy, where Setup's implicit search will find it.
-  floppy_files = ["${path.root}/http/autounattend.xml"]
+  floppy_files = [
+    "${path.root}/http/autounattend.xml",
+    "${path.root}/http/winrm.cmd",
+  ]
 
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
   # Packer invokes this over WinRM at the end of the build.
