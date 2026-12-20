@@ -1021,6 +1021,12 @@ $productKeyXml
           <Description>Make WinRM start automatically (6)</Description>
           <WillReboot>Never</WillReboot>
         </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>7</Order>
+          <Path>cmd /c reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f</Path>
+          <Description>Allow remote auth with a local Administrator account (7)</Description>
+          <WillReboot>Never</WillReboot>
+        </RunSynchronousCommand>
       </RunSynchronous>
     </component>
   </settings>

@@ -95,6 +95,7 @@ $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
 Assert ($mkiso -match 'RunSynchronousCommand') 'mkiso.ps1 bakes WinRM specialize commands into the ISO'
 Assert ($mkiso -match 'Enable-PSRemoting') 'generated answer file enables PSRemoting'
 Assert ($mkiso -match 'localport=5985') 'generated answer file opens the WinRM firewall port'
+Assert ($mkiso -match 'LocalAccountTokenFilterPolicy') 'generated answer file allows remote auth with a local Administrator'
 Assert ($hcl -match 'winrm_use_ntlm' -or $hcl -match 'winrm_username') 'Packer WinRM communicator is configured'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
