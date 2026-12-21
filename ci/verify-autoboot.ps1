@@ -106,11 +106,13 @@ try {
         Assert ($enabledValue -eq 'true') "AutoLogon/Enabled=true (got: '$enabledValue')"
 
         # The Linux boot test decides pass/fail from this marker on COM1.
+        # sshd setup also lives in FirstLogonCommands, so scan every command.
         $flc = Get-LocalNode -Doc $xml -LocalName 'FirstLogonCommands'
-        $markerCmd = if ($null -ne $flc) { $flc.SelectSingleNode(".//*[local-name()='CommandLine']") } else { $null }
-        $markerText = if ($null -ne $markerCmd) { $markerCmd.InnerText } else { '' }
+        $markerText = if ($null -ne $flc) {
+            ($flc.SelectNodes(".//*[local-name()='CommandLine']") | ForEach-Object { $_.InnerText }) -join ' '
+        } else { '' }
         Assert ($markerText -match 'AUTOBOOT_OK') `
-            "FirstLogonCommands writes the AUTOBOOT_OK marker (got: '$markerText')"
+            'FirstLogonCommands writes the AUTOBOOT_OK marker'
 
         # Windows Server 2025 and newer show an interactive licensing-method
         # screen during unattended installs unless the answer file carries a
