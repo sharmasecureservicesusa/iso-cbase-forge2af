@@ -43,9 +43,9 @@ Assert ($workflow -match 'packer (init|validate|build)') 'workflow runs packer i
 Assert ($hcl -match 'source\s+"qemu"\s+"windows"') 'Packer uses the qemu builder'
 Assert ($hcl -match 'accelerator\s*=\s*"kvm"') 'Packer uses KVM acceleration'
 Assert ($hcl -match 'format\s*=\s*"raw"') 'Packer outputs a raw image'
-Assert ($hcl -match 'communicator\s*=\s*"ssh"') 'Packer connects over SSH'
-Assert ($hcl -match 'ssh_username' -and $hcl -match 'ssh_password') 'SSH credentials come from the admin password secret'
-Assert ($hcl -match 'hostfwd=tcp::\{\{ \.SSHHostPort \}\}-:22') 'QEMU forwards the communicator port to sshd'
+Assert ($hcl -match 'communicator\s*=\s*"winrm"') 'Packer connects over WinRM'
+Assert ($hcl -match 'winrm_username' -and $hcl -match 'winrm_password') 'WinRM credentials come from the admin password secret'
+Assert ($hcl -match 'hostfwd=tcp::\{\{ \.SSHHostPort \}\}-:5985') 'QEMU forwards the communicator port to WinRM'
 Assert ($hcl -match 'shutdown_command.*winuup-sysprep') 'sysprep is the shutdown command'
 
 Write-Host '--- 2. Cloudbase-Init is configured for first boot + sysprep ---'
@@ -85,22 +85,24 @@ Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer 
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
 
-Write-Host '--- 4b. Packer can reach the guest (SSH in the ISO answer file) ---'
+Write-Host '--- 4b. Packer can reach the guest (WinRM in the ISO answer file) ---'
 # Offline diagnostic showed AUTOBOOT_OK on COM1 (FirstLogonCommands execute)
-# while specialize RunSynchronousCommands never took effect, so sshd setup
-# must live in FirstLogonCommands.
-Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without the SSH setup'
+# while specialize RunSynchronousCommands never took effect. WinRM is built in
+# (no capability source needed), unlike OpenSSH Server; configure Basic auth
+# here so go-winrm's 401 - invalid content type goes away.
+Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without the WinRM setup'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
 Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
 $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
 Assert ($mkiso -match 'FirstLogonCommands') 'mkiso.ps1 uses the proven FirstLogonCommands pass'
 Assert ($mkiso -notmatch '<RunSynchronous>') 'no specialize RunSynchronous block (those commands never ran)'
-Assert ($mkiso -match 'Add-WindowsCapability.*OpenSSH.Server') 'answer file installs OpenSSH Server'
-Assert ($mkiso -match 'Start-Service -Name sshd') 'answer file starts sshd'
-Assert ($mkiso -match 'localport=22') 'answer file opens the SSH firewall port'
+Assert ($mkiso -match 'Enable-PSRemoting') 'answer file enables PSRemoting'
+Assert ($mkiso -match 'Basic=') 'answer file enables WinRM Basic auth'
+Assert ($mkiso -match 'AllowUnencrypted') 'answer file allows unencrypted WinRM'
+Assert ($mkiso -match 'localport=5985') 'answer file opens the WinRM firewall port'
 Assert ($mkiso -match 'AUTOBOOT_OK') 'answer file keeps the COM1 desktop marker'
 Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
-Assert ($hcl -notmatch 'winrm_|communicator\s*=\s*"winrm"') 'no WinRM communicator left'
+Assert ($hcl -notmatch 'communicator\s*=\s*"ssh"') 'no SSH communicator left'
 # With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
 # Setup never starts and the serial log stays empty.
 Assert ($hcl -match '-boot", "order=d') 'QEMU is forced to boot from the install ISO CD'

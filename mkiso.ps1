@@ -1007,27 +1007,24 @@ $productKeyXml
           <PlainText>true</PlainText>
         </Password>
       </AutoLogon>
-      <!-- OpenSSH Server for HashiCorp Packer's SSH communicator. Diagnostic
-           runs proved FirstLogonCommands execute (AUTOBOOT_OK reaches COM1)
-           while specialize RunSynchronousCommands did not, so sshd setup goes
-           here, as the auto-logged-on Administrator at first logon. -->
+      <!-- WinRM for HashiCorp Packer's communicator. Diagnostic runs proved
+           FirstLogonCommands execute (AUTOBOOT_OK reaches COM1) while specialize
+           RunSynchronousCommands did not, so these built-in winrm commands live
+           here. They do not need any component source or network access, unlike
+           the OpenSSH Server capability.
+           go-winrm sends Basic auth, but the default listener offers only
+           Negotiate (401 - invalid content type), hence the auth/config settings. -->
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Install OpenSSH Server capability</Description>
-          <CommandLine>powershell -NoProfile -Command Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0</CommandLine>
+          <Description>Enable PSRemoting and configure WinRM for Packer</Description>
+          <CommandLine>powershell -NoProfile -Command Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q</CommandLine>
           <RequiresUserInput>false</RequiresUserInput>
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
           <Order>2</Order>
-          <Description>Enable and start sshd</Description>
-          <CommandLine>powershell -NoProfile -Command Set-Service -Name sshd -StartupType Automatic; Start-Service -Name sshd</CommandLine>
-          <RequiresUserInput>false</RequiresUserInput>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>3</Order>
-          <Description>Open SSH port 22</Description>
-          <CommandLine>cmd /c netsh advfirewall firewall add rule name=OpenSSH22 dir=in action=allow protocol=TCP localport=22</CommandLine>
+          <Description>Allow unencrypted WinRM and open port 5985</Description>
+          <CommandLine>cmd /c winrm set winrm/config/service/auth @{Basic="true"} &amp; winrm set winrm/config/service @{AllowUnencrypted="true"} &amp; netsh advfirewall firewall add rule name=WinRM5985 dir=in action=allow protocol=TCP localport=5985</CommandLine>
           <RequiresUserInput>false</RequiresUserInput>
         </SynchronousCommand>
         <!-- Deterministic "reached the desktop" signal for ci/boot-to-desktop.sh:

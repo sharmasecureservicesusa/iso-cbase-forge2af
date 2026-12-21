@@ -4,12 +4,14 @@
 into a generalized, compressed raw disk image using HashiCorp Packer's
 QEMU/KVM builder on `ubuntu-24.04-16core` (16 vCPU / 64 GB / 600 GB SSD).
 
-Packer uses the **SSH communicator** (WinRM only advertised `Negotiate`, which
-its Basic-only client cannot authenticate with). The install ISO's
-`autounattend.xml` installs and starts OpenSSH Server from `FirstLogonCommands`
-— an offline diagnostic proved those execute (`AUTOBOOT_OK` reaches COM1) while
-specialize `RunSynchronousCommand`s did not. No floppy scripts or answer-file
-overrides are used.
+Packer uses the **WinRM communicator** with Basic auth. The install ISO's
+`autounattend.xml` enables PSRemoting and configures WinRM Basic/unencrypted
+from `FirstLogonCommands` — an offline diagnostic proved those execute
+(`AUTOBOOT_OK` reaches COM1) while specialize `RunSynchronousCommand`s did not.
+Without that, the listener offers only `Negotiate` and Packer's Basic-only
+go-winrm client gets `401 - invalid content type`. OpenSSH Server cannot be
+installed offline at first logon, so the SSH communicator is not used. No floppy
+scripts or answer-file overrides.
 
 ## What is baked (generalizable)
 
