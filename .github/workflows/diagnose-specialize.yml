@@ -49,11 +49,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm socat \
-            libguestfs-tools jq curl imagemagick
+            ntfs-3g gdisk jq curl imagemagick
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; ls -l /dev/kvm; fi
-          # libguestfs needs a usable appliance/kernel; build the appliance cache.
-          sudo guestfish -a /dev/null run 2>/dev/null || true
 
       - name: Download ISO from MEGA S4
         shell: bash
@@ -147,39 +145,59 @@ jobs:
           cp -f "$W/ssh-banner.log" "$W/logs/ssh-banner.log" || true
           echo "QEMU stopped; disk is $(stat -c %s "$DISK") bytes"
 
-      - name: Read guest Setup logs offline with libguestfs
+      - name: Mount raw disk offline and read guest Setup logs
         shell: bash
         run: |
           set -uo pipefail
           W="$RUNNER_TEMP/diag"
           DISK="$W/disk.raw"
           OUT="$W/logs"
-          export LIBGUESTFS_BACKEND=direct
+          MNT=/mnt/winuup-win
+          sudo mkdir -p "$MNT"
 
-          for p in /Windows/Panther/UnattendGC/setupact.log \
-                   /Windows/Panther/setupact.log \
-                   /Windows/Panther/setuperr.log \
-                   /Windows/Panther/UnattendGC/setuperr.log \
-                   /Windows/Temp/winuup-ssh.log; do
-            name=$(basename "$p")
-            echo "=== $p ==="
-            if guestfish --ro -a "$DISK" -i cat "$p" > "$OUT/$name" 2>"$OUT/guestfish.err"; then
-              echo "read $(wc -l < "$OUT/$name") lines"
+          # losetup -P creates /dev/loopXpN nodes for the GPT partitions, so no
+          # libguestfs appliance (supermin fails on these runners) is needed.
+          LOOP=$(sudo losetup -fP --show "$DISK")
+          echo "loop device: $LOOP"
+          sudo ls -l "${LOOP}"*
+          WINPART=""
+          for p in "${LOOP}"p*; do
+            SIZE=$(sudo blockdev --getsize64 "$p" 2>/dev/null || echo 0)
+            if [ "$SIZE" -gt 10000000000 ]; then WINPART="$p"; break; fi
+          done
+          echo "windows partition: $WINPART"
+          sudo mount -t ntfs-3g -o ro "$WINPART" "$MNT"
+
+          for rel in Windows/Panther/UnattendGC/setupact.log \
+                    Windows/Panther/setupact.log \
+                    Windows/Panther/setuperr.log \
+                    Windows/Panther/UnattendGC/setuperr.log \
+                    Windows/Panther/UnattendGC/diagerr.xml \
+                    Windows/Temp/winuup-winrm.log; do
+            name=$(echo "$rel" | tr '/' '-')
+            if [ -f "$MNT/$rel" ]; then
+              sudo cp "$MNT/$rel" "$OUT/$name"
+              echo "read $rel ($(wc -l < "$OUT/$name") lines)"
             else
-              echo "not present" >> "$OUT/guestfish.err"
-              rm -f "$OUT/$name"
+              echo "missing: $rel" >> "$OUT/missing.log"
             fi
           done
 
-          echo '=== RunSynchronous / sshd / errors in setupact.log ==='
-          if [ -f "$OUT/setupact.log" ]; then
-            grep -inE 'RunSynchronous|sshd|OpenSSH|Add-WindowsCapability|Start-Service|error|failed|0x[0-9a-f]{8}' \
-              "$OUT/setupact.log" | tail -120 | tee "$OUT/specialize-findings.txt" || true
+          echo '=== FirstLogonCommands / winrm / sshd / errors ==='
+          if [ -f "$OUT/Windows-Panther-setupact.log" ]; then
+            grep -inE 'FirstLogon|RunSynchronous|SynchronousCommand|winrm|sshd|OpenSSH|Add-WindowsCapability|Start-Service|error|failed|0x[0-9a-f]{8}' \
+              "$OUT/Windows-Panther-setupact.log" | tail -150 > "$OUT/findings.txt" || true
+            cat "$OUT/findings.txt"
           fi
-          echo '=== setuperr.log ==='
-          cat "$OUT/setuperr.log" 2>/dev/null | tail -80 || true
+          echo '=== UnattendGC setupact tail ==='
+          tail -100 "$OUT/Windows-Panther-UnattendGC-setupact.log" 2>/dev/null || true
+          echo '=== setuperr ==='
+          cat "$OUT/Windows-Panther-setuperr.log" 2>/dev/null | tail -60 || true
           echo '=== serial log ==='
           tail -c 4000 "$OUT/serial.log" 2>/dev/null || true
+
+          sudo umount "$MNT" || true
+          sudo losetup -d "$LOOP" || true
 
       - name: Upload evidence
         if: always()
