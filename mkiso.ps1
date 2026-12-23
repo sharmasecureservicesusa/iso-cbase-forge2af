@@ -884,6 +884,23 @@ function New-AutounattendXml {
     # a real password containing & < > " or ' would otherwise corrupt the
     # document and break AdministratorPassword / AutoLogon for every edition.
     $adminPasswordXml = [System.Security.SecurityElement]::Escape($AdminPassword)
+
+    # WinRM setup for Packer's communicator, base64-encoded as a PowerShell
+    # -EncodedCommand (UTF-16LE). This avoids every quoting/XML/cmd metacharacter
+    # problem: winrm set needs @{Basic="true"} but cmd /c strips the quotes,
+    # and raw & or " in a CommandLine breaks the answer file.
+    $winrmSetup = @'
+Enable-PSRemoting -Force -SkipNetworkProfileCheck
+winrm quickconfig -q
+winrm set winrm/config/service/auth '@{Basic="true"}'
+winrm set winrm/config/service '@{AllowUnencrypted="true"}'
+Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value true
+netsh advfirewall firewall add rule name=WinRM5985 dir=in action=allow protocol=TCP localport=5985
+reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f
+sc config WinRM start= auto
+'@
+    $winrmEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($winrmSetup))
+
     $productKeyXml = if ($ProductKey) {
         @"
           <ProductKey>
@@ -989,6 +1006,10 @@ $productKeyXml
         </AdministratorPassword>
       </UserAccounts>
       <TimeZone>UTC</TimeZone>
+      <!-- Securing Boot/TPM makes Windows 11 auto-enable BitLocker (device
+           encryption), which prevents offline NTFS access and complicates
+           imaging. Disable it for the generalized image. -->
+      <PreventDeviceEncryption>true</PreventDeviceEncryption>
       <OOBE>
         <HideEULAPage>true</HideEULAPage>
         <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
@@ -1009,29 +1030,21 @@ $productKeyXml
       </AutoLogon>
       <!-- WinRM for HashiCorp Packer's communicator. Diagnostic runs proved
            FirstLogonCommands execute (AUTOBOOT_OK reaches COM1) while specialize
-           RunSynchronousCommands did not, so these built-in winrm commands live
-           here. They do not need any component source or network access, unlike
-           the OpenSSH Server capability.
-           go-winrm sends Basic auth, but the default listener offers only
-           Negotiate (401 - invalid content type), hence the auth/config settings. -->
+           RunSynchronousCommands did not. One -EncodedCommand avoids all
+           quoting issues; go-winrm needs Basic auth (default is Negotiate only,
+           causing 401 - invalid content type). -->
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Enable PSRemoting and configure WinRM for Packer</Description>
-          <CommandLine>powershell -NoProfile -Command Enable-PSRemoting -Force -SkipNetworkProfileCheck; winrm quickconfig -q</CommandLine>
-          <RequiresUserInput>false</RequiresUserInput>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
-          <Description>Allow unencrypted WinRM and open port 5985</Description>
-          <CommandLine>cmd /c winrm set winrm/config/service/auth @{Basic="true"} &amp; winrm set winrm/config/service @{AllowUnencrypted="true"} &amp; netsh advfirewall firewall add rule name=WinRM5985 dir=in action=allow protocol=TCP localport=5985</CommandLine>
+          <Description>Configure WinRM for Packer</Description>
+          <CommandLine>powershell -NoProfile -EncodedCommand $winrmEncoded</CommandLine>
           <RequiresUserInput>false</RequiresUserInput>
         </SynchronousCommand>
         <!-- Deterministic "reached the desktop" signal for ci/boot-to-desktop.sh:
              the first logon writes a token to COM1, which the test harness wires
              to a host file. Harmless on machines without a COM1. -->
         <SynchronousCommand wcm:action="add">
-          <Order>4</Order>
+          <Order>2</Order>
           <Description>Signal the autoboot test over COM1</Description>
           <CommandLine>cmd /c "echo AUTOBOOT_OK&gt;COM1 2&gt;nul"</CommandLine>
           <RequiresUserInput>false</RequiresUserInput>
