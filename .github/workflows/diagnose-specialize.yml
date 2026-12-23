@@ -160,13 +160,20 @@ jobs:
           LOOP=$(sudo losetup -fP --show "$DISK")
           echo "loop device: $LOOP"
           sudo ls -l "${LOOP}"*
+          # Mount whichever NTFS partition actually contains a Windows tree.
           WINPART=""
           for p in "${LOOP}"p*; do
-            SIZE=$(sudo blockdev --getsize64 "$p" 2>/dev/null || echo 0)
-            if [ "$SIZE" -gt 10000000000 ]; then WINPART="$p"; break; fi
+            FS=$(sudo blkid -o value -s TYPE "$p" 2>/dev/null || true)
+            echo "$p type=${FS:-unknown}"
+            if [ "$FS" = "ntfs" ] && sudo mount -t ntfs-3g -o ro "$p" "$MNT" 2>/dev/null; then
+              if [ -d "$MNT/Windows/Panther" ]; then WINPART="$p"; break; fi
+              sudo umount "$MNT" || true
+            fi
           done
+          if [ -z "$WINPART" ]; then
+            echo 'No Windows NTFS partition found'; sudo fdisk -l "$LOOP"; exit 1
+          fi
           echo "windows partition: $WINPART"
-          sudo mount -t ntfs-3g -o ro "$WINPART" "$MNT"
 
           for rel in Windows/Panther/UnattendGC/setupact.log \
                     Windows/Panther/setupact.log \
