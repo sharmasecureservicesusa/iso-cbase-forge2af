@@ -27,7 +27,7 @@ on:
         type: string
         default: '35'
       recovery_password:
-        description: 'Optional BitLocker 48-digit recovery password (blank = metadata only).'
+        description: 'Optional BitLocker 48-digit recovery password (blank = try the clear-key protector).'
         required: false
         type: string
         default: ''
@@ -183,14 +183,21 @@ jobs:
           done
 
           UNLOCK=""
-          if [ -n "$BITPART" ] && [ -n "${RECOVERY_PASSWORD:-}" ]; then
+          if [ -n "$BITPART" ]; then
             DL=/mnt/winuup-dislocker
             sudo mkdir -p "$DL"
-            if sudo dislocker-fuse -V "$BITPART" -u"$RECOVERY_PASSWORD" -- "$DL" 2>"$OUT/dislocker.err"; then
+            # A freshly provisioned device-encryption volume usually exposes a
+            # "Clear key" protector (encryption suspended), so --clearkey works
+            # without any recovery password. Fall back to the user password.
+            if sudo dislocker-fuse -V "$BITPART" -c -r -- "$DL" 2>"$OUT/dislocker-clearkey.err"; then
               UNLOCK="$DL/dislocker-file"
-              echo "dislocker unlocked the volume at $UNLOCK"
+              echo "dislocker unlocked with the clear key at $UNLOCK"
+            elif [ -n "${RECOVERY_PASSWORD:-}" ] && \
+                 sudo dislocker-fuse -V "$BITPART" -p"$RECOVERY_PASSWORD" -r -- "$DL" 2>"$OUT/dislocker.err"; then
+              UNLOCK="$DL/dislocker-file"
+              echo "dislocker unlocked with the recovery password at $UNLOCK"
             else
-              cat "$OUT/dislocker.err"
+              cat "$OUT/dislocker-clearkey.err" "$OUT/dislocker.err" 2>/dev/null || true
             fi
           fi
 
