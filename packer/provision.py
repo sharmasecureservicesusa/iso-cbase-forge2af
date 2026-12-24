@@ -69,30 +69,63 @@ def wait_for_port(port, timeout=3600):
     return False
 
 
-def ps_quote_env():
-    """Build a PowerShell prefix that sets the PKR_* variables for the script."""
-    keys = [
-        "BAKE_LOCALADMIN_PASSWORD",
-        "PKR_TAILSCALE_OAUTH_CLIENT_ID",
-        "PKR_TAILSCALE_OAUTH_CLIENT_SECRET",
-        "PKR_TAILSCALE_SETUP_AUTH_KEY",
-        "PKR_S4_ACCESS_KEY",
-        "PKR_S4_SECRET_KEY",
-        "PKR_S4_BUCKET",
-        "PKR_S4_ENDPOINT",
-    ]
-    lines = []
-    for key in keys:
-        value = os.environ.get(key, "")
-        if not value:
-            continue
-        encoded = base64.b64encode(value.encode("utf-16-le")).decode("ascii")
-        # Decode from base64 inside PowerShell: no quoting/escaping problems.
-        lines.append(
-            f"$env:{key} = [Text.Encoding]::Unicode.GetString("
-            f"[Convert]::FromBase64String('{encoded}'))"
+def upload_file(session, remote, data):
+    """Write bytes to the guest in chunks.
+
+    WinRM runs scripts through `powershell -encodedcommand`, whose command line
+    is capped near 8191 chars, so a whole multi-KB script cannot go in one
+    call. Append base64 chunks to a temp file, then decode once.
+    """
+    encoded = base64.b64encode(data).decode("ascii")
+    tmp = remote + ".b64"
+    r = session.run_ps(f"Set-Content -LiteralPath '{tmp}' -Value '' -NoNewline")
+    if r.status_code != 0:
+        raise RuntimeError(f"create {tmp} failed: {r.std_err.decode(errors='replace')}")
+    chunk = 3000
+    for i in range(0, len(encoded), chunk):
+        piece = encoded[i:i + chunk]
+        r = session.run_ps(
+            f"Add-Content -LiteralPath '{tmp}' -Value '{piece}' -NoNewline"
         )
-    return "\n".join(lines)
+        if r.status_code != 0:
+            raise RuntimeError(f"chunk upload failed: {r.std_err.decode(errors='replace')}")
+    r = session.run_ps(
+        f"[IO.File]::WriteAllBytes('{remote}', "
+        f"[Convert]::FromBase64String((Get-Content -LiteralPath '{tmp}' -Raw))); "
+        f"Remove-Item -LiteralPath '{tmp}' -Force"
+    )
+    if r.status_code != 0:
+        raise RuntimeError(f"decode upload failed: {r.std_err.decode(errors='replace')}")
+
+
+ENV_KEYS = [
+    "BAKE_LOCALADMIN_PASSWORD",
+    "PKR_TAILSCALE_OAUTH_CLIENT_ID",
+    "PKR_TAILSCALE_OAUTH_CLIENT_SECRET",
+    "PKR_TAILSCALE_SETUP_AUTH_KEY",
+    "PKR_S4_ACCESS_KEY",
+    "PKR_S4_SECRET_KEY",
+    "PKR_S4_BUCKET",
+    "PKR_S4_ENDPOINT",
+]
+
+
+def run_with_env(session, script):
+    """Run PowerShell with the PKR_* variables supplied as shell env vars,
+    avoiding long encoded command lines and service-restart requirements."""
+    env = {k: os.environ[k] for k in ENV_KEYS if os.environ.get(k)}
+    shell_id = session.protocol.open_shell(env_vars=env)
+    try:
+        # pywinrm's run_ps encodes the script; encode it ourselves so stdin is
+        # not needed.
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        command_id = session.protocol.run_command(
+            shell_id, f"powershell -encodedcommand {encoded}")
+        result = session.protocol.get_command_output(shell_id, command_id)
+        session.protocol.cleanup_command(shell_id, command_id)
+        return winrm.Response(result)
+    finally:
+        session.protocol.close_shell(shell_id)
 
 
 def main():
@@ -175,7 +208,6 @@ def main():
             message_encryption="auto",
             proxy=None,
         )
-        env_prefix = ps_quote_env()
         deadline = time.monotonic() + 1800
         while True:
             try:
@@ -197,18 +229,10 @@ def main():
         ]
         for name in scripts:
             body = (SCRIPTS / name).read_text(encoding="utf-8-sig")
-            # Upload as UTF-8 without BOM via a PowerShell here-string-free path.
             remote = f"C:\\Windows\\Temp\\{name}"
-            encoded = base64.b64encode(body.encode("utf-8")).decode("ascii")
-            upload = (
-                f"[IO.File]::WriteAllBytes('{remote}', "
-                f"[Convert]::FromBase64String('{encoded}'))"
-            )
-            r = session.run_ps(upload)
-            if r.status_code != 0:
-                raise RuntimeError(f"upload {name} failed: {r.std_err.decode(errors='replace')}")
+            upload_file(session, remote, body.encode("utf-8"))
             log(f"running {name}")
-            r = session.run_ps(f"{env_prefix}\n& '{remote}'")
+            r = run_with_env(session, f"& '{remote}'")
             out = r.std_out.decode(errors="replace").strip()
             err = r.std_err.decode(errors="replace").strip()
             if out:
@@ -220,26 +244,15 @@ def main():
 
         # Ship the first-boot script for Cloudbase-Init's LocalScripts.
         fb = (SCRIPTS / "firstboot.ps1").read_text(encoding="utf-8-sig")
-        fb_encoded = base64.b64encode(fb.encode("utf-8")).decode("ascii")
         cb_root = r"C:\Program Files\Cloudbase Solutions\Cloudbase-Init\LocalScripts"
-        cmd = (
-            f"New-Item -ItemType Directory -Force -Path '{cb_root}' | Out-Null; "
-            f"[IO.File]::WriteAllBytes('{cb_root}\\01-winuuup-firstboot.ps1', "
-            f"[Convert]::FromBase64String('{fb_encoded}'))"
-        )
-        r = session.run_ps(cmd)
+        r = session.run_ps(f"New-Item -ItemType Directory -Force -Path '{cb_root}' | Out-Null")
         if r.status_code != 0:
-            raise RuntimeError(f"firstboot install failed: {r.std_err.decode(errors='replace')}")
+            raise RuntimeError("LocalScripts dir creation failed")
+        upload_file(session, cb_root + r"\01-winuuup-firstboot.ps1", fb.encode("utf-8"))
 
         # Sysprep /generalize, then shut down so the raw disk is clean.
         sysprep = (SCRIPTS / "sysprep.ps1").read_text(encoding="utf-8-sig")
-        sp_encoded = base64.b64encode(sysprep.encode("utf-8")).decode("ascii")
-        r = session.run_ps(
-            "[IO.File]::WriteAllBytes('C:\\Windows\\Temp\\winuup-sysprep.ps1', "
-            f"[Convert]::FromBase64String('{sp_encoded}'))"
-        )
-        if r.status_code != 0:
-            raise RuntimeError("sysprep upload failed")
+        upload_file(session, r"C:\Windows\Temp\winuup-sysprep.ps1", sysprep.encode("utf-8"))
         log("running sysprep (guest will shut down)")
         try:
             session.run_ps("& 'C:\\Windows\\Temp\\winuup-sysprep.ps1'")
