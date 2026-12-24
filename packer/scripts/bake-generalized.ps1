@@ -59,6 +59,7 @@ choco feature enable --name=allowEmptyChecksums | Out-Null
 # Keep only what the image genuinely needs to boot and be manageable. The rest
 # of servercoredeploy.ps1's toolchain is installed by firstboot.ps1 at deploy
 # time, which keeps the image build short and the tools instance-specific.
+# With upstream package mirrors flaky, none of these are build-blocking.
 $chocoTools = @(
     'rclone','RedHat.VirtIO','SoftwareFreedomConservancy.QEMUGuestAgent'
 )
@@ -68,18 +69,8 @@ foreach ($tool in $chocoTools) {
     if ($LASTEXITCODE -ne 0) { Write-Warning "choco install $tool exited $LASTEXITCODE" }
 }
 
-Write-Step 'Installing Scoop (global)'
-$env:SCOOP = 'C:\ProgramData\scoop'
-$env:SCOOP_GLOBAL = 'C:\ProgramData\scoop\global'
-[Environment]::SetEnvironmentVariable('SCOOP', $env:SCOOP, 'Machine')
-[Environment]::SetEnvironmentVariable('SCOOP_GLOBAL', $env:SCOOP_GLOBAL, 'Machine')
-if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
-    Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:TEMP\install_scoop.ps1"
-    & "$env:TEMP\install_scoop.ps1" -RunAsAdmin
-    Remove-Item "$env:TEMP\install_scoop.ps1" -Force -ErrorAction SilentlyContinue
-    $env:Path += ";$env:SCOOP\shims"
-}
-& scoop install 7zip --global --no-cache 2>&1 | Out-Null
+# Scoop itself and its apps are deferred to firstboot.ps1 as well; get.scoop.sh
+# intermittently returns 503, which must not fail the whole image build.
 
 # --- OpenSSH server (generalizable part of winssh.ps1) ----------------------
 Write-Step 'Installing OpenSSH server'

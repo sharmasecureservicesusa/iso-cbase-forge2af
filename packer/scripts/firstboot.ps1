@@ -46,9 +46,10 @@ try {
     Remove-Variable key, keySource -ErrorAction SilentlyContinue
 
     # --- instance-specific toolchain (deferred from servercoredeploy.ps1) ----
-    # The image bakes only the package managers and the virtio/QEMU/rclone/Tailscale
-    # essentials. The rest of the toolchain is installed here on the deployed
-    # node so the image build stays short and each clone gets fresh packages.
+    # The image bakes only Chocolatey, the virtio/QEMU/rclone essentials and the
+    # Tailscale MSI. Scoop and the rest of the toolchain are installed here on
+    # the deployed node so the image build stays short and each clone gets fresh
+    # packages.
     $marker = Join-Path $env:ProgramData 'winuup\tools-installed.txt'
     if (-not (Test-Path -LiteralPath $marker)) {
         $ProgressPreference = 'SilentlyContinue'
@@ -65,18 +66,39 @@ try {
             if ($LASTEXITCODE -ne 0) { Log "WARN: choco install $tool exited $LASTEXITCODE" }
         }
 
-        $scoopBuckets = @(
-            'extras','nonportable','java','nerd-fonts','sysinternals'
-        )
-        foreach ($bucket in $scoopBuckets) {
-            & scoop bucket add $bucket 2>&1 | Out-Null
+        # Install Scoop globally (get.scoop.sh can return transient 503s).
+        $env:SCOOP = 'C:\ProgramData\scoop'
+        $env:SCOOP_GLOBAL = 'C:\ProgramData\scoop\global'
+        [Environment]::SetEnvironmentVariable('SCOOP', $env:SCOOP, 'Machine')
+        [Environment]::SetEnvironmentVariable('SCOOP_GLOBAL', $env:SCOOP_GLOBAL, 'Machine')
+        if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+                try {
+                    Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:TEMP\install_scoop.ps1"
+                    & "$env:TEMP\install_scoop.ps1" -RunAsAdmin
+                    Remove-Item "$env:TEMP\install_scoop.ps1" -Force -ErrorAction SilentlyContinue
+                    break
+                } catch { Start-Sleep -Seconds 15 }
+            }
+            $env:Path += ";$env:SCOOP\shims"
         }
-        $scoopApps = @(
-            'caddy','chroot','chromedriver','acmesharp','actionlint','autossh','bicep',
-            'cloudflared','helm','docker','docker-buildx','gnupg','ghz','buildkit','ffmpeg'
-        )
-        foreach ($app in $scoopApps) {
-            & scoop install $app --global --no-cache 2>&1 | Out-Null
+        if (Get-Command scoop -ErrorAction SilentlyContinue) {
+            $scoopBuckets = @(
+                'extras','nonportable','java','nerd-fonts','sysinternals'
+            )
+            # (idempotent; scoop tolerates existing buckets)
+            foreach ($bucket in $scoopBuckets) {
+                & scoop bucket add $bucket 2>&1 | Out-Null
+            }
+            $scoopApps = @(
+                'caddy','chroot','chromedriver','acmesharp','actionlint','autossh','bicep',
+                'cloudflared','helm','docker','docker-buildx','gnupg','ghz','buildkit','ffmpeg'
+            )
+            foreach ($app in $scoopApps) {
+                & scoop install $app --global --no-cache 2>&1 | Out-Null
+            }
+        } else {
+            Log 'WARN: Scoop unavailable; skipping Scoop apps'
         }
         Set-Content -LiteralPath $marker -Value (Get-Date -Format o)
         Log 'Deferred toolchain installed.'
