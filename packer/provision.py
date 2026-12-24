@@ -108,35 +108,32 @@ def main():
     monitor = work / "mon.sock"
     serial = work / "serial.log"
 
-    # Match ci/boot-to-desktop.sh, whose unattended install is proven: 12
-    # vCPU / 32 GB, and 64 GB disk for Windows 11.
-    disk_gb = "64G" if win11 else "40G"
-    run(["qemu-img", "create", "-f", "raw", disk, disk_gb],
-        stdout=subprocess.DEVNULL)
+    # Match the proven diagnose-specialize.yml / boot-to-desktop.sh config.
+    run(["qemu-img", "create", "-f", "raw", "-o", "preallocation=metadata",
+         disk, "40G"], stdout=subprocess.DEVNULL)
     run(["cp", "-f", vars_template, str(work / "OVMF_VARS.fd")])
 
-    swtpm = None
-    tpm_args = []
-    if win11:
-        tpm_dir = work / "tpm"
-        tpm_dir.mkdir(exist_ok=True)
-        sock = tpm_dir / "swtpm.sock"
-        swtpm = subprocess.Popen(
-            ["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={tpm_dir}",
-             "--ctrl", f"type=unixio,path={sock}", "--log",
-             f"file={tpm_dir / 'swtpm.log'},level=20"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(20):
-            if sock.exists():
-                break
-            time.sleep(1)
-        tpm_args = ["-chardev", f"socket,id=chrtpm,path={sock}",
-                    "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
-                    "-device", "tpm-tis,tpmdev=tpm0"]
+    # The proven diagnose-specialize.yml / boot-to-desktop.sh setup starts a
+    # swtpm unconditionally (Windows needs TPM 2.0 with Secure Boot enabled).
+    tpm_dir = work / "tpm"
+    tpm_dir.mkdir(exist_ok=True)
+    sock = tpm_dir / "swtpm.sock"
+    swtpm = subprocess.Popen(
+        ["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={tpm_dir}",
+         "--ctrl", f"type=unixio,path={sock}",
+         "--log", f"file={tpm_dir / 'swtpm.log'},level=20"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(20):
+        if sock.exists():
+            break
+        time.sleep(1)
+    tpm_args = ["-chardev", f"socket,id=chrtpm,path={sock}",
+                "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+                "-device", "tpm-tis,tpmdev=tpm0"]
 
     qemu = [
         "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host",
-        "-smp", "12", "-m", "32768",
+        "-smp", "4", "-m", "8192",
         "-blockdev", f"driver=file,filename={disk},node-name=disk_file",
         "-blockdev", "driver=raw,file=disk_file,node-name=disk_img",
         "-device", "virtio-blk-pci,drive=disk_img,bootindex=0",
@@ -145,12 +142,13 @@ def main():
         "-device", "ide-cd,drive=iso_img,bootindex=1",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={work / 'OVMF_VARS.fd'}",
+    ] + tpm_args + [
         "-netdev", f"user,id=n0,hostfwd=tcp::{port}-:5985",
         "-device", "virtio-net-pci,netdev=n0",
         "-vga", "std", "-serial", f"file:{serial}", "-display", "none",
         "-monitor", f"unix:{monitor},server,nowait",
         "-pidfile", str(work / "qemu.pid"), "-daemonize",
-    ] + tpm_args
+    ]
 
     log("launching QEMU")
     run(qemu)
