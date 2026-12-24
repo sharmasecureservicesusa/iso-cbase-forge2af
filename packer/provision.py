@@ -37,14 +37,35 @@ def run(cmd, **kwargs):
 
 
 def wait_for_port(port, timeout=2700):
-    """Wait until QEMU host-forwarded WinRM accepts a TCP connection."""
+    """Wait until QEMU host-forwarded WinRM accepts a TCP connection AND
+    return an HTTP status (i.e. the guest's listener is actually up)."""
+    import urllib.error
+    import urllib.request
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=3):
-                return True
+                pass
         except OSError:
             time.sleep(10)
+            continue
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/wsman",
+                data=b"<s:Envelope/>",
+                headers={"Content-Type": "application/soap+xml;charset=UTF-8"},
+            )
+            with urllib.request.urlopen(req, timeout=8):
+                pass
+        except urllib.error.HTTPError as exc:
+            # 401 means WinRM is listening and challenging for auth.
+            if exc.code == 401:
+                log(f"WinRM listener up (401 challenge: "
+                    f"{exc.headers.get('WWW-Authenticate', 'unknown')})")
+                return True
+        except Exception:
+            pass
+        time.sleep(10)
     return False
 
 
@@ -150,7 +171,8 @@ def main():
             server_cert_validation="ignore",
             read_timeout_sec=300,
             operation_timeout_sec=240,
-            message_encryption="never",
+            message_encryption="auto",
+            proxy=None,
         )
         env_prefix = ps_quote_env()
         deadline = time.monotonic() + 1800
@@ -162,7 +184,7 @@ def main():
                     break
                 log(f"not ready yet (status {r.status_code})")
             except Exception as exc:  # noqa: BLE001 - retry until deadline
-                log(f"not ready yet ({type(exc).__name__})")
+                log(f"not ready yet ({type(exc).__name__}: {exc})")
             if time.monotonic() > deadline:
                 raise RuntimeError("WinRM never authenticated")
             time.sleep(10)
