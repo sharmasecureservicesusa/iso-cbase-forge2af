@@ -36,7 +36,7 @@ def run(cmd, **kwargs):
     return subprocess.run(cmd, check=True, **kwargs)
 
 
-def wait_for_port(port, timeout=2700):
+def wait_for_port(port, timeout=3600):
     """Wait until QEMU host-forwarded WinRM accepts a TCP connection AND
     return an HTTP status (i.e. the guest's listener is actually up)."""
     import urllib.error
@@ -104,11 +104,14 @@ def main():
     user = os.environ.get("GUEST_USER", "Administrator")
     password = os.environ["GUEST_PASSWORD"]
     work = Path(disk).parent
-    win11 = os.environ.get("WIN11", "0") == "1"
+    win11 = os.environ.get("WIN11", "false").lower() in ("1", "true", "yes")
     monitor = work / "mon.sock"
     serial = work / "serial.log"
 
-    run(["qemu-img", "create", "-f", "raw", disk, "40G"],
+    # Match ci/boot-to-desktop.sh, whose unattended install is proven: 12
+    # vCPU / 32 GB, and 64 GB disk for Windows 11.
+    disk_gb = "64G" if win11 else "40G"
+    run(["qemu-img", "create", "-f", "raw", disk, disk_gb],
         stdout=subprocess.DEVNULL)
     run(["cp", "-f", vars_template, str(work / "OVMF_VARS.fd")])
 
@@ -133,7 +136,7 @@ def main():
 
     qemu = [
         "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host",
-        "-smp", "4", "-m", "8192",
+        "-smp", "12", "-m", "32768",
         "-blockdev", f"driver=file,filename={disk},node-name=disk_file",
         "-blockdev", "driver=raw,file=disk_file,node-name=disk_img",
         "-device", "virtio-blk-pci,drive=disk_img,bootindex=0",
