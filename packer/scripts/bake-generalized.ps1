@@ -74,8 +74,15 @@ foreach ($tool in $chocoTools) {
 
 # --- OpenSSH server (generalizable part of winssh.ps1) ----------------------
 Write-Step 'Installing OpenSSH server'
-$cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction SilentlyContinue
-if ($cap -and $cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+# Add-WindowsCapability needs full SYSTEM rights, which a WinRM NTLM session
+# does not always have (Access is denied). The capability is already in the
+# image's component store; firstboot.ps1 finishes SSH setup if it is absent.
+try {
+    $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction SilentlyContinue
+    if ($cap -and $cap.State -ne 'Installed') {
+        Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+    }
+} catch { Write-Warning "OpenSSH capability not added: $($_.Exception.Message)" }
 Set-Service sshd -StartupType Automatic -ErrorAction SilentlyContinue
 Start-Service sshd -ErrorAction SilentlyContinue
 if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
