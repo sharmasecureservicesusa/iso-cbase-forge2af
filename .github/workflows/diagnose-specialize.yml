@@ -26,6 +26,11 @@ on:
         required: false
         type: string
         default: '35'
+      recovery_password:
+        description: 'Optional BitLocker 48-digit recovery password (blank = metadata only).'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -49,7 +54,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm socat \
-            ntfs-3g gdisk jq curl imagemagick
+            ntfs-3g gdisk jq curl imagemagick dislocker
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; ls -l /dev/kvm; fi
 
@@ -147,6 +152,8 @@ jobs:
 
       - name: Mount raw disk offline and read guest Setup logs
         shell: bash
+        env:
+          RECOVERY_PASSWORD: ${{ inputs.recovery_password }}
         run: |
           set -uo pipefail
           W="$RUNNER_TEMP/diag"
@@ -160,18 +167,51 @@ jobs:
           LOOP=$(sudo losetup -fP --show "$DISK")
           echo "loop device: $LOOP"
           sudo ls -l "${LOOP}"*
-          # Mount whichever NTFS partition actually contains a Windows tree.
-          WINPART=""
+          # Windows 11 auto-enables BitLocker when a TPM is present, so the OS
+          # volume shows as type=BitLocker rather than ntfs. Dump protector
+          # metadata, and unlock with dislocker-fuse if a recovery password was
+          # supplied. The resulting dislocker-file is a virtual NTFS volume.
+          BITPART=""
           for p in "${LOOP}"p*; do
             FS=$(sudo blkid -o value -s TYPE "$p" 2>/dev/null || true)
             echo "$p type=${FS:-unknown}"
-            if [ "$FS" = "ntfs" ] && sudo mount -t ntfs-3g -o ro "$p" "$MNT" 2>/dev/null; then
+            if [ "$FS" = "BitLocker" ]; then
+              BITPART="$p"
+              sudo dislocker-metadata -V "$p" > "$OUT/bitlocker-metadata.txt" 2>&1 || true
+              head -60 "$OUT/bitlocker-metadata.txt"
+            fi
+          done
+
+          UNLOCK=""
+          if [ -n "$BITPART" ] && [ -n "${RECOVERY_PASSWORD:-}" ]; then
+            DL=/mnt/winuup-dislocker
+            sudo mkdir -p "$DL"
+            if sudo dislocker-fuse -V "$BITPART" -u"$RECOVERY_PASSWORD" -- "$DL" 2>"$OUT/dislocker.err"; then
+              UNLOCK="$DL/dislocker-file"
+              echo "dislocker unlocked the volume at $UNLOCK"
+            else
+              cat "$OUT/dislocker.err"
+            fi
+          fi
+
+          # Mount whichever NTFS partition (or decrypted NTFS volume) contains
+          # a Windows tree.
+          WINPART=""
+          CANDIDATES=()
+          [ -n "$UNLOCK" ] && CANDIDATES+=("$UNLOCK")
+          for p in "${LOOP}"p*; do CANDIDATES+=("$p"); done
+          for p in "${CANDIDATES[@]}"; do
+            FS=$(sudo blkid -o value -s TYPE "$p" 2>/dev/null || true)
+            echo "trying $p (type=${FS:-unknown})"
+            if sudo mount -t ntfs-3g -o ro "$p" "$MNT" 2>/dev/null; then
               if [ -d "$MNT/Windows/Panther" ]; then WINPART="$p"; break; fi
               sudo umount "$MNT" || true
             fi
           done
           if [ -z "$WINPART" ]; then
-            echo 'No Windows NTFS partition found'; sudo fdisk -l "$LOOP"; exit 1
+            echo 'No Windows NTFS partition found'
+            cat "$OUT/bitlocker-metadata.txt" 2>/dev/null | tail -40 || true
+            sudo fdisk -l "$LOOP"; exit 1
           fi
           echo "windows partition: $WINPART"
 
@@ -204,6 +244,7 @@ jobs:
           tail -c 4000 "$OUT/serial.log" 2>/dev/null || true
 
           sudo umount "$MNT" || true
+          sudo umount /mnt/winuup-dislocker 2>/dev/null || true
           sudo losetup -d "$LOOP" || true
 
       - name: Upload evidence
