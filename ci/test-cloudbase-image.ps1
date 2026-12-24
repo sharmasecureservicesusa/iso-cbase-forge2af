@@ -100,7 +100,6 @@ Assert ($mkiso -match 'EncodedCommand') 'WinRM setup uses -EncodedCommand (no cm
 Assert ($mkiso -match 'ToBase64String.*Unicode.GetBytes') 'setup is UTF-16LE encoded'
 Assert ($mkiso -match 'Enable-PSRemoting') 'answer file enables PSRemoting'
 Assert ($mkiso -match 'Basic=') 'answer file enables WinRM Basic auth'
-Assert ($mkiso -match 'PreventDeviceEncryption') 'answer file prevents automatic BitLocker encryption'
 Assert ($mkiso -match 'AllowUnencrypted') 'answer file allows unencrypted WinRM'
 Assert ($mkiso -match 'localport=5985') 'answer file opens the WinRM firewall port'
 Assert ($mkiso -match 'AUTOBOOT_OK') 'answer file keeps the COM1 desktop marker'

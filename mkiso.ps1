@@ -1010,10 +1010,6 @@ $productKeyXml
         </AdministratorPassword>
       </UserAccounts>
       <TimeZone>UTC</TimeZone>
-      <!-- Securing Boot/TPM makes Windows 11 auto-enable BitLocker (device
-           encryption), which prevents offline NTFS access and complicates
-           imaging. Disable it for the generalized image. -->
-      <PreventDeviceEncryption>true</PreventDeviceEncryption>
       <OOBE>
         <HideEULAPage>true</HideEULAPage>
         <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
