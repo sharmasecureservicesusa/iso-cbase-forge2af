@@ -164,6 +164,9 @@ source "qemu" "windows" {
   # cannot use it (401 - invalid content type); NTLM uses a Negotiate/NTLM
   # transport, so no guest-side Basic auth reconfiguration is necessary.
   winrm_use_ntlm = true
+  # The SDK only installs the NTLM transport decorator inside its
+  # winrm_no_proxy branch, so this must be true for use_ntlm to take effect.
+  winrm_no_proxy = true
   winrm_timeout  = "45m"
 
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
