@@ -235,7 +235,11 @@ def main():
             remote = f"C:\\Windows\\Temp\\{name}"
             upload_file(session, remote, body.encode("utf-8"))
             log(f"running {name}")
-            r = run_with_env(session, f"& '{remote}'")
+            r = run_with_env(
+                session,
+                f"Set-ExecutionPolicy Bypass -Scope Process -Force; "
+                f"& '{remote}'"
+            )
             out = r.std_out.decode(errors="replace").strip()
             err = r.std_err.decode(errors="replace").strip()
             if out:
@@ -258,7 +262,10 @@ def main():
         upload_file(session, r"C:\Windows\Temp\winuup-sysprep.ps1", sysprep.encode("utf-8"))
         log("running sysprep (guest will shut down)")
         try:
-            session.run_ps("& 'C:\\Windows\\Temp\\winuup-sysprep.ps1'")
+            session.run_ps(
+                "Set-ExecutionPolicy Bypass -Scope Process -Force; "
+                "& 'C:\\Windows\\Temp\\winuup-sysprep.ps1'"
+            )
         except Exception as exc:  # connection drop is expected at shutdown
             log(f"sysprep disconnected guest as expected ({type(exc).__name__})")
         ok = True
