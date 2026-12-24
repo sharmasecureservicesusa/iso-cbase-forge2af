@@ -151,17 +151,19 @@ source "qemu" "windows" {
   boot_wait    = "5s"
   boot_command = []
 
-  # The ISO's autounattend.xml configures WinRM Basic/unencrypted in
-  # FirstLogonCommands (the pass proven to execute by AUTOBOOT_OK on COM1), so
-  # go-winrm's Basic-only client can authenticate. The OpenSSH capability cannot
-  # install offline at first logon, so SSH is not used.
+  # The ISO's autounattend.xml enables PSRemoting from FirstLogonCommands;
+  # that listener offers Negotiate, so use Packer's NTLM transport.
   communicator   = "winrm"
   winrm_username = "Administrator"
   winrm_password = var.admin_password
   winrm_port     = 5985
   winrm_use_ssl  = false
   winrm_insecure = true
-  winrm_use_ntlm = false
+  # The guest listener (created by Enable-PSRemoting in the ISO's answer file)
+  # advertises WWW-Authenticate: Negotiate. go-winrm's default Basic transport
+  # cannot use it (401 - invalid content type); NTLM uses a Negotiate/NTLM
+  # transport, so no guest-side Basic auth reconfiguration is necessary.
+  winrm_use_ntlm = true
   winrm_timeout  = "45m"
 
   # Sysprep /generalize /oobe /shutdown using Cloudbase-Init's Unattend.xml.
