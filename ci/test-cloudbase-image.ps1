@@ -57,16 +57,22 @@ Assert ($install -match 'nocloudservice.NoCloudConfigDriveService') 'cloudbase-i
 Assert ($install -match 'cloudbase-init-unattend.conf') 'unattend config is written'
 Assert ($install -match 'local_scripts_path=') 'local_scripts_path is set'
 Assert ($sysprep -match '/generalize') 'sysprep generalizes the image'
-Assert ($bake -match 'LocalScripts.*01-winuuup-firstboot|01-winuuup-firstboot\.ps1') 'first-boot script is installed into LocalScripts'
+Assert ($provision -match '01-winuuup-firstboot\.ps1') 'first-boot script is installed into LocalScripts'
 
 Write-Host '--- 3. Baked vs deferred split ---'
 # Baked (generalizable)
 Assert ($bake -match 'Enable-PSRemoting') 'PSRemoting baked'
 Assert ($bake -match 'New-NetFirewallRule') 'firewall rules baked'
 Assert ($bake -match 'OpenSSH.Server') 'OpenSSH server baked'
-Assert ($bake -match 'choco install') 'toolchain baked'
+Assert ($bake -match 'choco install') 'minimal toolchain baked'
 Assert ($bake -match 'tailscale-setup-latest-amd64\.msi') 'Tailscale MSI baked'
+# Bake must stay minimal; the bulk of installs belongs to firstboot.ps1.
+Assert ($bake -notmatch 'sysinternals.*openssl.*jq') 'heavy choco toolchain is not baked'
+Assert ($bake -notmatch 'scoop bucket add') 'scoop buckets are not baked'
 # Deferred (instance-specific)
+Assert ($first -match 'chocoTools') 'deferred Chocolatey tools installed at first boot'
+Assert ($first -match 'scoopApps') 'deferred Scoop apps installed at first boot'
+Assert ($first -match 'tools-installed\.txt') 'deferred install is idempotent across 1002 retries'
 Assert ($bake -notmatch 'tailscale\.exe.*up') 'build does NOT run tailscale up'
 Assert ($first -match 'tailscale up' -or $first -match '& \$ts up') 'first boot runs tailscale up'
 Assert ($first -match 'COMPUTERNAME') 'first boot uses the instance hostname'

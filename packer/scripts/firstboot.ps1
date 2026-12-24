@@ -45,6 +45,45 @@ try {
     }
     Remove-Variable key, keySource -ErrorAction SilentlyContinue
 
+    # --- instance-specific toolchain (deferred from servercoredeploy.ps1) ----
+    # The image bakes only the package managers and the virtio/QEMU/rclone/Tailscale
+    # essentials. The rest of the toolchain is installed here on the deployed
+    # node so the image build stays short and each clone gets fresh packages.
+    $marker = Join-Path $env:ProgramData 'winuup\tools-installed.txt'
+    if (-not (Test-Path -LiteralPath $marker)) {
+        $ProgressPreference = 'SilentlyContinue'
+        Log 'Installing the deferred Chocolatey/Scoop toolchain.'
+
+        $chocoTools = @(
+            'sysinternals','openssl','vcredist140','jq','ripgrep','fzf','gh','oh-my-posh',
+            'nodejs-lts','python313','golang','azure-cli','awscli','kubernetes-cli',
+            'terraform --pre','wget','nuget.commandline','openssh --pre','msys2',
+            'dotnet-sdk','procdump'
+        )
+        foreach ($tool in $chocoTools) {
+            & cmd.exe /c "choco install $tool --confirm --no-progress --ignorechecksum --allowemptychecksumsecure" | Out-Null
+            if ($LASTEXITCODE -ne 0) { Log "WARN: choco install $tool exited $LASTEXITCODE" }
+        }
+
+        $scoopBuckets = @(
+            'extras','nonportable','java','nerd-fonts','sysinternals'
+        )
+        foreach ($bucket in $scoopBuckets) {
+            & scoop bucket add $bucket 2>&1 | Out-Null
+        }
+        $scoopApps = @(
+            'caddy','chroot','chromedriver','acmesharp','actionlint','autossh','bicep',
+            'cloudflared','helm','docker','docker-buildx','gnupg','ghz','buildkit','ffmpeg'
+        )
+        foreach ($app in $scoopApps) {
+            & scoop install $app --global --no-cache 2>&1 | Out-Null
+        }
+        Set-Content -LiteralPath $marker -Value (Get-Date -Format o)
+        Log 'Deferred toolchain installed.'
+    } else {
+        Log 'Deferred toolchain already installed; skipping.'
+    }
+
     # --- instance-specific tailscale up (from tailscale.ps1) -----------------
     $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
     if (-not (Test-Path $ts)) { throw 'Tailscale is not installed in the image' }

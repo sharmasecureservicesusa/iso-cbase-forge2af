@@ -56,13 +56,11 @@ $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';'
 choco feature disable --name=checksumFiles | Out-Null
 choco feature enable --name=allowEmptyChecksums | Out-Null
 
-# Only generalizable/headless tools: virtio + QEMU guest agent, cloud CLIs,
-# runtimes and shells. GUI/IDE packages (wingetapps.ps1) are NOT baked.
+# Keep only what the image genuinely needs to boot and be manageable. The rest
+# of servercoredeploy.ps1's toolchain is installed by firstboot.ps1 at deploy
+time, which keeps the image build short and the tools instance-specific.
 $chocoTools = @(
-    'sysinternals','openssl','vcredist140','jq','ripgrep','fzf','gh','oh-my-posh',
-    'nodejs-lts','python313','golang','rclone','azure-cli','awscli','kubernetes-cli',
-    'terraform --pre','wget','nuget.commandline','openssh --pre','msys2','dotnet-sdk',
-    'procdump','RedHat.VirtIO','SoftwareFreedomConservancy.QEMUGuestAgent'
+    'rclone','RedHat.VirtIO','SoftwareFreedomConservancy.QEMUGuestAgent'
 )
 foreach ($tool in $chocoTools) {
     Write-Host "choco install $tool"
@@ -81,7 +79,7 @@ if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
     Remove-Item "$env:TEMP\install_scoop.ps1" -Force -ErrorAction SilentlyContinue
     $env:Path += ";$env:SCOOP\shims"
 }
-& scoop install 7zip git sudo aria2 --global --no-cache 2>&1 | Out-Null
+& scoop install 7zip --global --no-cache 2>&1 | Out-Null
 
 # --- OpenSSH server (generalizable part of winssh.ps1) ----------------------
 Write-Step 'Installing OpenSSH server'
@@ -113,15 +111,7 @@ if (-not (Test-Path "$tsDir\tailscale.exe")) {
     Remove-Item $tsMsi -Force -ErrorAction SilentlyContinue
 }
 
-# --- first-boot script into Cloudbase-Init's LocalScripts -------------------
-Write-Step 'Installing first-boot local script'
-$cbRoot = "$env:ProgramFiles\Cloudbase Solutions\Cloudbase-Init"
-$localScripts = Join-Path $cbRoot 'LocalScripts'
-New-Item -ItemType Directory -Force -Path $localScripts | Out-Null
-# Packer's file provisioner staged this in the guest before this script ran.
-$staged = 'C:\Windows\Temp\firstboot.ps1'
-if (-not (Test-Path -LiteralPath $staged)) { throw "firstboot.ps1 was not staged at $staged" }
-Copy-Item -LiteralPath $staged -Destination (Join-Path $localScripts '01-winuuup-firstboot.ps1') -Force
-Remove-Item -LiteralPath $staged -Force
+# The provisioning driver installs firstboot.ps1 into Cloudbase-Init's
+# LocalScripts after the bake scripts finish.
 
 Write-Host 'Generalized baking complete.' -ForegroundColor Green

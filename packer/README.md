@@ -23,8 +23,13 @@ From `servercoredeploy.ps1`, `winssh.ps1` and `tailscale.ps1`:
 - First-boot script installed into `...\Cloudbase-Init\LocalScripts`.
 - Local admin accounts, RDP, power plan, PSRemoting, TLS/execution policy,
   firewall port set, NuGet/PSGallery.
-- Chocolatey/Scoop toolchain (headless tools only), virtio + QEMU guest agent,
+- Chocolatey and Scoop themselves plus a **minimal** toolchain: `rclone`,
+  `RedHat.VirtIO`, `SoftwareFreedomConservancy.QEMUGuestAgent`, `7zip`, and
   OpenSSH server with locked-down `administrators_authorized_keys`.
+  The bulk of `servercoredeploy.ps1`'s choco/scoop packages are deliberately
+  **not** baked — they are installed by `firstboot.ps1` on each deployed node
+  (idempotent, guarded by `C:\ProgramData\winuup\tools-installed.txt`) so the
+  image build stays short.
 - Tailscale **MSI only** (no `tailscale up`; that is instance-specific).
 - AES-sealed credential store at `C:\ProgramData\winuup\credentials.xml`
   containing the Tailscale OAuth client id/secret, setup key and the MEGA S4
