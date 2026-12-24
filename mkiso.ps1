@@ -900,6 +900,10 @@ reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalA
 sc config WinRM start= auto
 '@
     $winrmEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($winrmSetup))
+        # FirstLogonCommands are synchronous: a long winrm setup would stall Setup
+        # and the COM1 marker. Launch it detached so Packer can poll in parallel.
+        $launcher = "Start-Process powershell -ArgumentList '-NoProfile','-EncodedCommand','$winrmEncoded' -WindowStyle Hidden"
+        $launcherEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launcher))
 
     $productKeyXml = if ($ProductKey) {
         @"
@@ -1034,19 +1038,18 @@ $productKeyXml
            quoting issues; go-winrm needs Basic auth (default is Negotiate only,
            causing 401 - invalid content type). -->
       <FirstLogonCommands>
+        <!-- Deterministic "reached the desktop" signal for ci/boot-to-desktop.sh:
+             must be FIRST so a slow WinRM setup cannot starve the marker. -->
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Configure WinRM for Packer</Description>
-          <CommandLine>powershell -NoProfile -EncodedCommand $winrmEncoded</CommandLine>
-          <RequiresUserInput>false</RequiresUserInput>
-        </SynchronousCommand>
-        <!-- Deterministic "reached the desktop" signal for ci/boot-to-desktop.sh:
-             the first logon writes a token to COM1, which the test harness wires
-             to a host file. Harmless on machines without a COM1. -->
-        <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
           <Description>Signal the autoboot test over COM1</Description>
           <CommandLine>cmd /c "echo AUTOBOOT_OK&gt;COM1 2&gt;nul"</CommandLine>
+          <RequiresUserInput>false</RequiresUserInput>
+        </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Description>Configure WinRM for Packer</Description>
+          <CommandLine>powershell -NoProfile -EncodedCommand $launcherEncoded</CommandLine>
           <RequiresUserInput>false</RequiresUserInput>
         </SynchronousCommand>
       </FirstLogonCommands>
