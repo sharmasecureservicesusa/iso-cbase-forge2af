@@ -109,8 +109,8 @@ def main():
     serial = work / "serial.log"
 
     # Match the proven diagnose-specialize.yml / boot-to-desktop.sh config.
-    run(["qemu-img", "create", "-f", "raw", "-o", "preallocation=metadata",
-         disk, "40G"], stdout=subprocess.DEVNULL)
+    run(["qemu-img", "create", "-f", "raw", disk, "40G"],
+        stdout=subprocess.DEVNULL)
     run(["cp", "-f", vars_template, str(work / "OVMF_VARS.fd")])
 
     # The proven diagnose-specialize.yml / boot-to-desktop.sh setup starts a
