@@ -37,6 +37,13 @@ $first    = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/firstboot.
 $sysprep  = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/sysprep.ps1') -Raw
 $provision = Get-Content -LiteralPath (Join-Path $root 'packer/provision.py') -Raw
 
+Write-Host '--- 0. Provisioning scripts parse cleanly ---'
+foreach ($scriptFile in (Get-ChildItem -LiteralPath (Join-Path $root 'packer/scripts') -Filter '*.ps1')) {
+    $errs = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($scriptFile.FullName, [ref]$null, [ref]$errs) | Out-Null
+    Assert ($errs.Count -eq 0) "$($scriptFile.Name) is valid PowerShell"
+}
+
 Write-Host '--- 1. QEMU/KVM + pywinrm provisioning on the right runner ---'
 Assert ($workflow -match 'runs-on:\s*\$\{\{ inputs\.runner \}\}') 'workflow uses the selectable runner input'
 Assert ($workflow -match 'ubu32C128M1200gb') '32-core/1200 GB runner is offered (default)'

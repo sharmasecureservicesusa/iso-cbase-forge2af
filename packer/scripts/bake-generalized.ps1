@@ -58,7 +58,7 @@ choco feature enable --name=allowEmptyChecksums | Out-Null
 
 # Keep only what the image genuinely needs to boot and be manageable. The rest
 # of servercoredeploy.ps1's toolchain is installed by firstboot.ps1 at deploy
-time, which keeps the image build short and the tools instance-specific.
+# time, which keeps the image build short and the tools instance-specific.
 $chocoTools = @(
     'rclone','RedHat.VirtIO','SoftwareFreedomConservancy.QEMUGuestAgent'
 )
