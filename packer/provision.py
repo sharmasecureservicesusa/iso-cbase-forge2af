@@ -121,6 +121,7 @@ def run_with_env(session, script):
     try:
         # pywinrm's run_ps encodes the script; encode it ourselves so stdin is
         # not needed.
+        script = "$ProgressPreference = 'SilentlyContinue'; " + script
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         command_id = session.protocol.run_command(
             shell_id, f"powershell -encodedcommand {encoded}")
@@ -206,8 +207,10 @@ def main():
             auth=(user, password),
             transport="ntlm",
             server_cert_validation="ignore",
-            read_timeout_sec=300,
-            operation_timeout_sec=240,
+            # choco/scoop installs run for tens of minutes; WinRM Receive
+            # calls long-poll, so the HTTP read timeout must exceed that.
+            read_timeout_sec=3600,
+            operation_timeout_sec=600,
             message_encryption="auto",
             proxy=None,
         )
