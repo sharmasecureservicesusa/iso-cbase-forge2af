@@ -81,7 +81,10 @@ def upload_file(session, remote, data):
     r = session.run_ps(f"Set-Content -LiteralPath '{tmp}' -Value '' -NoNewline")
     if r.status_code != 0:
         raise RuntimeError(f"create {tmp} failed: {r.std_err.decode(errors='replace')}")
-    chunk = 3000
+    # pywinrm sends scripts as `powershell -encodedcommand <UTF-16LE base64>`,
+    # so a 1200-char chunk becomes ~3200 chars on the command line - safely
+    # under Windows' 8191-char limit.
+    chunk = 1200
     for i in range(0, len(encoded), chunk):
         piece = encoded[i:i + chunk]
         r = session.run_ps(
