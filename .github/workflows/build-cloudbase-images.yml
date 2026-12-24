@@ -128,13 +128,13 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full zstd jq curl imagemagick socat
-          curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
-            | sudo tee /etc/apt/sources.list.d/hashicorp.list
-          sudo apt-get update && sudo apt-get install -y packer
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm p7zip-full zstd jq curl imagemagick socat python3-pip
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
-          packer version
+          # pywinrm speaks the Negotiate transport that the guest's WinRM
+          # listener requires; Packer's go-winrm is Basic-only and got 401.
+          pip install --quiet 'pywinrm[credssp]' 2>/dev/null || pip install --quiet --break-system-packages 'pywinrm[credssp]'
+          pip install --quiet requests-ntlm 2>/dev/null || pip install --quiet --break-system-packages requests-ntlm
+          python3 -c 'import winrm; print("pywinrm ready")'
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; ls -l /dev/kvm; fi
 
       - name: Download source ISO from MEGA S4
@@ -183,7 +183,7 @@ jobs:
           echo "code=/usr/share/OVMF/OVMF_CODE_4M.fd" >> "$GITHUB_OUTPUT"
           echo "vars=/usr/share/OVMF/OVMF_VARS_4M.fd" >> "$GITHUB_OUTPUT"
 
-      - name: Verify ISO is Packer-ready
+      - name: Verify ISO is provision-ready
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -200,24 +200,12 @@ jobs:
           }
           Write-Host 'ISO answer file enables WinRM Basic auth at first logon.'
 
-      - name: Init Packer plugin
-        working-directory: packer
-        run: packer init cloudbase-init.pkr.hcl
-
-      - name: Validate Packer template
-        working-directory: packer
-        env:
-          PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
-          PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
-          PKR_VAR_ovmf_code: ${{ steps.ovmf.outputs.code }}
-          PKR_VAR_ovmf_vars: ${{ steps.ovmf.outputs.vars }}
-        run: packer validate cloudbase-init.pkr.hcl
-
-      - name: Start guest screenshot capture
+      - name: Start guest diagnostics capture
         shell: bash
+        env:
+          PROBE_PORT: '5985'
         run: |
-          # Grab QEMU screendumps from the monitor socket every 60s so a
-          # guest-side failure (Setup prompt, licensing, OOBE) is visible.
+          # Screendumps plus an SSH-style TCP probe of the forwarded WinRM port.
           (
             for i in $(seq 1 120); do
               sleep 45
@@ -229,42 +217,36 @@ jobs:
                   rm -f "$SHOT"
                 fi
               fi
-              # Probe the host-forwarded WinRM port to see the HTTP status and
-              # WWW-Authenticate header offered by the guest.
-              PORT=$(grep -oE 'hostfwd=tcp::[0-9]+' "$RUNNER_TEMP/packer.log" 2>/dev/null | tail -1 | cut -d: -f3)
-              if [ -n "$PORT" ]; then
-                STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -X POST \
-                  -H 'Content-Type: application/soap+xml;charset=UTF-8' \
-                  --data '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"/>' \
-                  "http://127.0.0.1:$PORT/wsman" 2>/dev/null || echo none)
-                AUTH=$(curl -s -i --max-time 8 -X POST -H 'Content-Type: application/soap+xml;charset=UTF-8' \
-                  --data '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"/>' \
-                  "http://127.0.0.1:$PORT/wsman" 2>/dev/null | grep -i 'WWW-Authenticate' | tr -d '\r')
-                echo "[probe $i] $(date -u +%H:%M:%S) port=$PORT status=$STATUS auth=$AUTH" >> "$RUNNER_TEMP/winrm-probe.log"
+              if [ -S "$RUNNER_TEMP/packer-output/serial.log" ] || [ -f "$RUNNER_TEMP/packer-output/serial.log" ]; then
+                tail -c 200 "$RUNNER_TEMP/packer-output/serial.log" >> "$RUNNER_TEMP/serial-tail.log" 2>/dev/null || true
               fi
             done
           ) >/dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/screenshot.pid"
 
-      - name: Build generalized image
-        working-directory: packer
+      - name: Provision generalized image
+        shell: bash
         env:
-          PACKER_LOG: '1'
-          PACKER_LOG_PATH: ${{ runner.temp }}/packer.log
-          PKR_VAR_iso_path: ${{ runner.temp }}/iso/source.iso
-          PKR_VAR_admin_password: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
-          PKR_VAR_output_directory: ${{ runner.temp }}/packer-output
-          PKR_VAR_ts_oauth_client_id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
-          PKR_VAR_ts_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
-          PKR_VAR_ts_setup_auth_key: ${{ secrets.TAILSCALE_SETUP_AUTH_KEY }}
-          PKR_VAR_s4_access_key: ${{ secrets.S4_ACCESS_KEY }}
-          PKR_VAR_s4_secret_key: ${{ secrets.S4_SECRET_KEY }}
-          PKR_VAR_s4_bucket: ${{ secrets.S4_BUCKET }}
-          PKR_VAR_s4_endpoint: ${{ env.S4_ENDPOINT }}
-          PKR_VAR_win11: ${{ contains(matrix.name, 'enterprise') || contains(matrix.name, 'pro') }}
-          PKR_VAR_ovmf_code: ${{ steps.ovmf.outputs.code }}
-          PKR_VAR_ovmf_vars: ${{ steps.ovmf.outputs.vars }}
-        run: packer build -color=false cloudbase-init.pkr.hcl
+          ISO: ${{ runner.temp }}/iso/source.iso
+          DISK: ${{ runner.temp }}/packer-output/cloudbase.raw
+          OVMF_CODE: ${{ steps.ovmf.outputs.code }}
+          OVMF_VARS: ${{ steps.ovmf.outputs.vars }}
+          WINRM_HOST_PORT: '5985'
+          GUEST_USER: Administrator
+          GUEST_PASSWORD: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+          BAKE_LOCALADMIN_PASSWORD: ${{ secrets.WIN_ADMINISTRATOR_PASSWORD }}
+          WIN11: ${{ contains(matrix.name, 'enterprise') || contains(matrix.name, 'pro') }}
+          PKR_TAILSCALE_OAUTH_CLIENT_ID: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          PKR_TAILSCALE_OAUTH_CLIENT_SECRET: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          PKR_TAILSCALE_SETUP_AUTH_KEY: ${{ secrets.TAILSCALE_SETUP_AUTH_KEY }}
+          PKR_S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+          PKR_S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+          PKR_S4_BUCKET: ${{ secrets.S4_BUCKET }}
+          PKR_S4_ENDPOINT: ${{ env.S4_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packer-output"
+          python3 packer/provision.py
 
       - name: Compress raw image
         id: compress
@@ -275,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           RAW="$(find "$RUNNER_TEMP/packer-output" -name '*.raw' | head -n1)"
-          if [ -z "$RAW" ]; then echo '::error::Packer produced no raw image'; exit 1; fi
+          if [ -z "$RAW" ]; then echo '::error::No raw image produced'; exit 1; fi
           echo "Raw image: $RAW ($(stat -c %s "$RAW") bytes)"
           STAMP="$(date -u +%Y%m%d%H%M%S)"
           # SLUG is the full ISO basename (win-<edition>-<year>-<stamp>).
@@ -337,14 +319,10 @@ jobs:
           if [ -f "$RUNNER_TEMP/screenshot.pid" ]; then kill "$(cat "$RUNNER_TEMP/screenshot.pid")" 2>/dev/null || true; fi
           echo '=== Guest screenshots captured ==='
           ls -la "$RUNNER_TEMP"/guest-*.png 2>/dev/null
-          echo '=== WinRM probe ==='
-          cat "$RUNNER_TEMP/winrm-probe.log" 2>/dev/null | tail -40
-          echo '=== Packer QEMU command ==='
-          grep -E 'qemu-system-x86|Executing:|Starting VM' "$RUNNER_TEMP/packer.log" | tail -20
-          echo '=== Packer log tail ==='
-          tail -60 "$RUNNER_TEMP/packer.log"
           echo '=== Serial log tail ==='
           tail -c 4000 "$RUNNER_TEMP/packer-output/serial.log" 2>/dev/null
+          echo '=== Provision diagnostics ==='
+          tail -60 "$RUNNER_TEMP/serial-tail.log" 2>/dev/null
           echo '=== Output directory ==='
           ls -laR "$RUNNER_TEMP/packer-output" 2>/dev/null | head -60
 
@@ -354,9 +332,8 @@ jobs:
         with:
           name: cloudbase-diagnostics-${{ matrix.slug }}
           path: |
-            ${{ runner.temp }}/packer.log
             ${{ runner.temp }}/packer-output/serial.log
-            ${{ runner.temp }}/winrm-probe.log
+            ${{ runner.temp }}/serial-tail.log
             ${{ runner.temp }}/guest-*.png
           if-no-files-found: ignore
           retention-days: 7

@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Static guard for the Packer / Cloudbase-Init image pipeline.
+    Static guard for the Cloudbase-Init generalized-image pipeline.
 
 .DESCRIPTION
     Verifies the division of labour that makes the image generalizable:
-      * Packer uses the QEMU/KVM builder on the 16-core/600 GB runner
+      * QEMU/KVM boots the final ISO on the larger runner; pywinrm provisions
+        the guest (Packer's go-winrm cannot authenticate to Negotiate)
       * Cloudbase-Init is configured with LocalScripts and a Sysprep unattend
       * machine-wide settings are baked, instance-specific actions stay in
         firstboot.ps1 (tailscale up with hostname, userdata-driven S4 fetch)
@@ -34,19 +35,21 @@ $bake     = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/bake-gener
 $seal     = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/seal-credentials.ps1') -Raw
 $first    = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/firstboot.ps1') -Raw
 $sysprep  = Get-Content -LiteralPath (Join-Path $root 'packer/scripts/sysprep.ps1') -Raw
+$provision = Get-Content -LiteralPath (Join-Path $root 'packer/provision.py') -Raw
 
-Write-Host '--- 1. Packer QEMU/KVM build on the right runner ---'
+Write-Host '--- 1. QEMU/KVM + pywinrm provisioning on the right runner ---'
 Assert ($workflow -match 'runs-on:\s*\$\{\{ inputs\.runner \}\}') 'workflow uses the selectable runner input'
 Assert ($workflow -match 'ubu32C128M1200gb') '32-core/1200 GB runner is offered (default)'
 Assert ($workflow -match 'ubuntu-24\.04-16core') '16-core/600 GB runner is offered as the cheaper option'
-Assert ($workflow -match 'packer (init|validate|build)') 'workflow runs packer init/validate/build'
-Assert ($hcl -match 'source\s+"qemu"\s+"windows"') 'Packer uses the qemu builder'
-Assert ($hcl -match 'accelerator\s*=\s*"kvm"') 'Packer uses KVM acceleration'
-Assert ($hcl -match 'format\s*=\s*"raw"') 'Packer outputs a raw image'
-Assert ($hcl -match 'communicator\s*=\s*"winrm"') 'Packer connects over WinRM'
-Assert ($hcl -match 'winrm_username' -and $hcl -match 'winrm_password') 'WinRM credentials come from the admin password secret'
-Assert ($hcl -match 'hostfwd=tcp::\{\{ \.SSHHostPort \}\}-:5985') 'QEMU forwards the communicator port to WinRM'
-Assert ($hcl -match 'shutdown_command.*winuup-sysprep') 'sysprep is the shutdown command'
+Assert ($workflow -match 'pywinrm') 'pywinrm is installed for Negotiate/NTLM WinRM'
+Assert ($workflow -match 'python3 packer/provision\.py') 'workflow runs the provisioning driver'
+Assert ($workflow -notmatch 'packer (init|validate|build)') 'no Packer communicator steps left'
+Assert ($provision -match 'qemu-system-x86_64') 'driver boots the ISO under QEMU'
+Assert ($provision -match 'accel=kvm') 'driver uses KVM acceleration'
+Assert ($provision -match 'transport="ntlm"') 'driver uses the NTLM/Negotiate WinRM transport'
+Assert ($provision -match 'qemu-img.*create.*raw') 'driver produces a raw disk image'
+Assert ($provision -match 'install-cloudbase-init\.ps1') 'driver installs Cloudbase-Init'
+Assert ($provision -match 'sysprep') 'driver generalizes the image with Sysprep'
 
 Write-Host '--- 2. Cloudbase-Init is configured for first boot + sysprep ---'
 Assert ($install -match 'localscripts.LocalScriptsPlugin') 'cloudbase-init.conf enables LocalScriptsPlugin'
@@ -77,20 +80,20 @@ Assert ($seal -notmatch 'ConvertFrom-SecureString\s*\|') 'no unkeyed DPAPI Conve
 Assert ($seal -match 'Export-Clixml') 'sealed store written with Export-Clixml'
 Assert ($seal -match "TAILSCALE_OAUTH_CLIENT_SECRET") 'Tailscale OAuth secret included'
 Assert ($seal -match 'S4_ACCESS_KEY' -and $seal -match 'S4_SECRET_KEY') 'S4 keys included'
-Assert ($hcl -match 'elevated_user\s*=\s*"SYSTEM"') 'sealing provisioner runs as SYSTEM'
+Assert ($provision -match 'seal-credentials\.ps1') 'driver runs the credential sealing script'
 Assert ($first -match 'Import-Clixml') 'first boot reads the sealed store'
 Assert ($first -match 'WINUUP_CREDENTIAL_KEY') 'first boot requires the key from userdata/metadata'
 Assert ($first -match 'ConvertTo-SecureString -Key') 'first boot unseals with the same derived key'
-Assert ($hcl -notmatch 'tskey-') 'no plaintext Tailscale auth key in the Packer template'
+Assert ($workflow -notmatch 'tskey-') 'no plaintext Tailscale auth key in the workflow'
 Assert ($workflow -match 'secrets\.TAILSCALE_OAUTH_CLIENT_SECRET') 'workflow sources Tailscale OAuth secret'
 Assert ($workflow -match 'secrets\.WIN_ADMINISTRATOR_PASSWORD') 'workflow sources the admin password secret'
 
-Write-Host '--- 4b. Packer can reach the guest (WinRM in the ISO answer file) ---'
-# Offline diagnostic showed AUTOBOOT_OK on COM1 (FirstLogonCommands execute)
-# while specialize RunSynchronousCommands never took effect. WinRM is built in
-# (no capability source needed), unlike OpenSSH Server; configure Basic auth
-# here so go-winrm's 401 - invalid content type goes away.
-Assert ($workflow -match 'Verify ISO is Packer-ready') 'workflow fails fast on older ISOs without the WinRM setup'
+Write-Host '--- 4b. pywinrm reaches the guest (WinRM in the ISO answer file) ---'
+# Offline diagnostic (dislocker + Panther logs) showed specialize/oobeSystem
+# exit 0x0, all LogonCommands registered, and AUTOBOOT_OK on COM1. The
+# listener works; only Packer's Basic-only go-winrm client could not
+# authenticate (401 - invalid content type), so pywinrm/NTLM is used.
+Assert ($workflow -match 'Verify ISO is provision-ready') 'workflow fails fast on older ISOs without the WinRM setup'
 Assert ($workflow -match "7z e") 'workflow extracts autounattend.xml from the ISO to verify it'
 Assert ($workflow -notmatch 'xorriso') 'workflow does not patch the ISO boot catalog'
 $mkiso = Get-Content -LiteralPath (Join-Path $root 'mkiso.ps1') -Raw
@@ -103,19 +106,13 @@ Assert ($mkiso -match 'Basic=') 'answer file enables WinRM Basic auth'
 Assert ($mkiso -match 'AllowUnencrypted') 'answer file allows unencrypted WinRM'
 Assert ($mkiso -match 'localport=5985') 'answer file opens the WinRM firewall port'
 Assert ($mkiso -match 'AUTOBOOT_OK') 'answer file keeps the COM1 desktop marker'
-Assert ($hcl -notmatch 'floppy_files|cd_files') 'no removable-media answer-file games'
-Assert ($hcl -notmatch 'communicator\s*=\s*"ssh"') 'no SSH communicator left'
-# With no boot order OVMF can boot the tiny non-bootable answer-file CD, so
-# Setup never starts and the serial log stays empty.
-Assert ($hcl -match '-boot", "order=d') 'QEMU is forced to boot from the install ISO CD'
-Assert ($hcl -match 'tpm-tis,tpmdev=tpm0') 'Win11 leg gets a TPM 2.0 device'
+Assert ($provision -match 'bootindex=0' -and $provision -match 'bootindex=1') 'QEMU uses the proven disk-first/CD-second boot order'
+Assert ($provision -match 'tpm-tis,tpmdev=tpm0') 'Win11 guest gets a TPM 2.0 device'
 # The guest screenshot showed Setup stopping at "The PC must support Secure
 # Boot" because the plain OVMF_CODE_4M.fd was used for Win11.
 Assert ($workflow -match 'OVMF_CODE_4M\.secboot\.ms|OVMF_CODE_4M\.ms') 'workflow selects a Secure Boot OVMF variant for Windows 11'
-Assert ($workflow -match 'steps\.ovmf\.outputs\.code') 'detected OVMF code is passed to Packer'
-Assert ($hcl -match 'efi_firmware_code\s*=\s*var\.ovmf_code') 'HCL uses the selected OVMF code'
+Assert ($workflow -match 'OVMF_CODE: \$\{\{ steps\.ovmf\.outputs\.code \}\}') 'detected OVMF code is passed to the driver'
 Assert ($workflow -match 'guest-\*\.png') 'guest console screenshots are captured on failure'
-Assert ($hcl -notmatch '\.EFIFirmwareCode|\.VNCDisplay') 'no unsupported qemuargs template variables'
 
 
 Write-Host '--- 5. Compressed raw uploaded as a private S4 object ---'
