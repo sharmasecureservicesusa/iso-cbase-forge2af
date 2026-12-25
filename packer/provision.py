@@ -264,13 +264,36 @@ def main():
         sysprep = (SCRIPTS / "sysprep.ps1").read_text(encoding="utf-8-sig")
         upload_file(session, r"C:\Windows\Temp\winuup-sysprep.ps1", sysprep.encode("utf-8"))
         log("running sysprep (guest will shut down)")
+        encoded = base64.b64encode(
+            ("Set-ExecutionPolicy Bypass -Scope Process -Force; "
+             "& 'C:\\Windows\\Temp\\winuup-sysprep.ps1'"
+             ).encode("utf-16-le")).decode("ascii")
+        # Fire-and-forget: sysprep powers the guest down, so get_command_output
+        # would poll forever. Start the command and instead wait for QEMU to exit.
         try:
-            session.run_ps(
-                "Set-ExecutionPolicy Bypass -Scope Process -Force; "
-                "& 'C:\\Windows\\Temp\\winuup-sysprep.ps1'"
-            )
-        except Exception as exc:  # connection drop is expected at shutdown
-            log(f"sysprep disconnected guest as expected ({type(exc).__name__})")
+            shell_id = session.protocol.open_shell()
+            session.protocol.run_command(
+                shell_id, f"powershell -encodedcommand {encoded}")
+        except Exception as exc:
+            log(f"sysprep launch: {type(exc).__name__}: {exc}")
+        else:
+            log("sysprep started; waiting for the guest to power down")
+
+        # sysprep.ps1 calls sysprep /shutdown; Windows then ACPI-powers QEMU off.
+        # Wait up to 30 min, then force QEMU to quit in the finally block.
+        pidfile = work / "qemu.pid"
+        deadline = time.monotonic() + 1800
+        deadline_reached = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(int(pidfile.read_text().strip()), 0)
+            except (OSError, ValueError, FileNotFoundError):
+                log("QEMU exited after sysprep")
+                deadline_reached = False
+                break
+            time.sleep(10)
+        if deadline_reached:
+            log("guest did not power down in time; forcing QEMU quit")
         ok = True
     finally:
         # Stop QEMU (sysprep usually powers it down already).
