@@ -55,7 +55,7 @@ jobs:
           export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
           export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
 
-          rclone lsf "S4:$S4_BUCKET/winuup" --include 'win-*.iso' --files-only | sort > "$RUNNER_TEMP/isos.txt"
+          rclone lsf "S4:$S4_BUCKET/winuup" --include 'win-*.iso' --files-only | LC_ALL=C sort > "$RUNNER_TEMP/isos.txt"
           echo '=== Current ISOs ==='
           cat "$RUNNER_TEMP/isos.txt"
 
@@ -74,6 +74,9 @@ jobs:
                         END { for (e in file) print file[e] }' "$RUNNER_TEMP/index.txt" \
               | sort >> "$RUNNER_TEMP/keep.txt"
           fi
+          # comm needs both inputs sorted in the same collation.
+          LC_ALL=C sort -u -o "$RUNNER_TEMP/keep.txt" "$RUNNER_TEMP/keep.txt"
+          LC_ALL=C sort -o "$RUNNER_TEMP/isos.txt" "$RUNNER_TEMP/isos.txt"
           echo '=== Keeping ==='
           cat "$RUNNER_TEMP/keep.txt"
           echo '=== Would delete ==='
