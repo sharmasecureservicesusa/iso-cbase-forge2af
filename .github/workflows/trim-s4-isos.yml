@@ -1,0 +1,94 @@
+name: Trim stale S4 ISOs
+
+# Removes old win-*.iso objects (and their .json sidecars) from MEGA S4 so a
+# blank `isos` input on build-cloudbase-images.yml resolves to exactly the three
+# current editions. Keeps one ISO per edition (the newest by timestamp in the
+# name) plus any `keep` list supplied at dispatch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'Comma-separated ISO names to keep (blank = auto: newest per edition).'
+        required: false
+        type: string
+        default: ''
+      apply:
+        description: 'Actually delete (false = dry run, just list what would go).'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  S4_ACCESS_KEY: ${{ secrets.S4_ACCESS_KEY }}
+  S4_SECRET_KEY: ${{ secrets.S4_SECRET_KEY }}
+  S4_BUCKET: ${{ secrets.S4_BUCKET }}
+  S4_ENDPOINT: ${{ secrets.S4_ENDPOINT }}
+
+jobs:
+  trim:
+    name: Trim stale ISOs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install rclone
+        run: curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
+
+      - name: List and prune
+        shell: bash
+        env:
+          KEEP: ${{ inputs.keep }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="$S4_ENDPOINT"
+          case "$ENDPOINT" in http://*|https://*) ;; *) ENDPOINT="https://$ENDPOINT" ;; esac
+          export RCLONE_CONFIG_S4_TYPE=s3
+          export RCLONE_CONFIG_S4_PROVIDER=Mega
+          export RCLONE_CONFIG_S4_ACCESS_KEY_ID="$S4_ACCESS_KEY"
+          export RCLONE_CONFIG_S4_SECRET_ACCESS_KEY="$S4_SECRET_KEY"
+          export RCLONE_CONFIG_S4_ENDPOINT="$ENDPOINT"
+          export RCLONE_CONFIG_S4_REGION=us-east-1
+          export RCLONE_CONFIG_S4_FORCE_PATH_STYLE=true
+          export RCLONE_CONFIG_S4_NO_CHECK_BUCKET=true
+
+          rclone lsf "S4:$S4_BUCKET/winuup" --include 'win-*.iso' --files-only | sort > "$RUNNER_TEMP/isos.txt"
+          echo '=== Current ISOs ==='
+          cat "$RUNNER_TEMP/isos.txt"
+
+          # Determine which ones to keep: explicit list, else newest per edition
+          # (edition = name without the trailing -YYYY-<14-digit stamp>.iso).
+          if [ -n "${KEEP//[[:space:]]/}" ]; then
+            printf '%s' "$KEEP" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -v '^$' > "$RUNNER_TEMP/keep.txt"
+          else
+            : > "$RUNNER_TEMP/keep.txt"
+            awk -F. '{print $1}' "$RUNNER_TEMP/isos.txt" | while read -r stem; do
+              edition=$(printf '%s\n' "$stem" | sed -E 's/-[0-9]{4}-[0-9]{14}$//')
+              printf '%s\t%s\t%s\n' "$edition" "$stem" "$stem.iso" >> "$RUNNER_TEMP/index.txt"
+            done
+            awk -F'\t' '{ if (!($1 in best) || $2 > best[$1]) { best[$1]=$2; file[$1]=$3 } }
+                        END { for (e in file) print file[e] }' "$RUNNER_TEMP/index.txt" \
+              | sort >> "$RUNNER_TEMP/keep.txt"
+          fi
+          echo '=== Keeping ==='
+          cat "$RUNNER_TEMP/keep.txt"
+          echo '=== Would delete ==='
+          comm -23 "$RUNNER_TEMP/isos.txt" "$RUNNER_TEMP/keep.txt" > "$RUNNER_TEMP/delete.txt"
+          cat "$RUNNER_TEMP/delete.txt"
+
+          if [ "$APPLY" != "true" ]; then
+            echo 'Dry run (apply=false); nothing deleted.'
+            exit 0
+          fi
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            echo "Deleting $name"
+            rclone deletefile "S4:$S4_BUCKET/winuup/$name" 2>/dev/null || true
+            rclone deletefile "S4:$S4_BUCKET/winuup/${name%.iso}.json" 2>/dev/null || true
+          done < "$RUNNER_TEMP/delete.txt"
+          echo '=== Remaining ISOs ==='
+          rclone lsf "S4:$S4_BUCKET/winuup" --include 'win-*.iso' --files-only | sort
