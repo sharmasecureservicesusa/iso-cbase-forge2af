@@ -8,30 +8,7 @@ name: Diagnose answer-file specialize pass
 #
 # Output: an artifact with setupact.log, setuperr.log and the serial log.
 
-on:
-  workflow_dispatch:
-    inputs:
-      iso:
-        description: 'S4 object name to boot, e.g. win-enterprise-2026-20261220214038.iso'
-        required: true
-        type: string
-      runner:
-        description: 'GitHub-hosted larger runner label.'
-        required: false
-        type: choice
-        options: [ubuntu-24.04-16core, ubu32C128M1200gb]
-        default: ubuntu-24.04-16core
-      wait_minutes:
-        description: 'How long to let Setup run before powering down.'
-        required: false
-        type: string
-        default: '35'
-      recovery_password:
-        description: 'Optional BitLocker 48-digit recovery password (blank = try the clear-key protector).'
-        required: false
-        type: string
-        default: ''
-
+on: workflow_dispatch
 permissions:
   contents: read
 
