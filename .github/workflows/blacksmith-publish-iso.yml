@@ -1,3 +1,5 @@
+on: workflow_dispatch
+
 name: "[Disabled] Blacksmith - Publish existing ISO to MEGA S4"
 
 # Disabled: replaced by GitHub-hosted runner workflow (publish-iso.yml).
