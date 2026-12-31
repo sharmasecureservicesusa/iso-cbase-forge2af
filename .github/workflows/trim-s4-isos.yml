@@ -5,20 +5,7 @@ name: Trim stale S4 ISOs
 # current editions. Keeps one ISO per edition (the newest by timestamp in the
 # name) plus any `keep` list supplied at dispatch.
 
-on:
-  workflow_dispatch:
-    inputs:
-      keep:
-        description: 'Comma-separated ISO names to keep (blank = auto: newest per edition).'
-        required: false
-        type: string
-        default: ''
-      apply:
-        description: 'Actually delete (false = dry run, just list what would go).'
-        required: false
-        type: boolean
-        default: false
-
+on: workflow_dispatch
 permissions:
   contents: read
 
