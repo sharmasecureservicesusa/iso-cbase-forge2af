@@ -21,32 +21,7 @@ name: Build Cloudbase-Init generalized images
 # TAILSCALE_SETUP_AUTH_KEY; and the repo secrets S4_ACCESS_KEY,
 # S4_SECRET_KEY, S4_BUCKET, S4_ENDPOINT.
 
-on:
-  workflow_dispatch:
-    inputs:
-      isos:
-        description: 'Comma-separated S4 object names to convert (blank = every win-*.iso in the bucket).'
-        required: false
-        type: string
-        default: ''
-      s4_endpoint:
-        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret).'
-        required: false
-        type: string
-        default: ''
-      compression:
-        description: 'Compression for the raw image (zstd or gzip).'
-        required: false
-        type: choice
-        options: [zstd, gzip]
-        default: zstd
-      runner:
-        description: 'GitHub-hosted larger runner label for the Packer/KVM conversion.'
-        required: false
-        type: choice
-        options: [ubu32C128M1200gb, ubuntu-24.04-16core]
-        default: ubu32C128M1200gb
-
+on: workflow_dispatch
 permissions:
   contents: read
 
