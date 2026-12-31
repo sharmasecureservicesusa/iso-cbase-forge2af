@@ -9,39 +9,7 @@ name: Publish existing ISO to MEGA S4
 # same folder: winuup/win-<edition>-<year>-<timestamp>.iso - maintaining
 # exactly one ISO per edition in storage.
 
-on:
-  workflow_dispatch:
-    inputs:
-      run_id:
-        description: 'Run id that produced the final-iso artifact (e.g. 47462431648)'
-        required: true
-        type: string
-      os:
-        description: 'OS label for the object path (windows-server or windows-11)'
-        required: false
-        type: string
-        default: 'windows-server'
-      edition:
-        description: 'Edition label for the object name (e.g. serverstandardcore, enterprise). Blank = derive from os/edition.'
-        required: false
-        type: string
-        default: ''
-      artifact:
-        description: 'Artifact name in the source run (blank = final-iso).'
-        required: false
-        type: string
-        default: ''
-      year:
-        description: 'Year label for the ISO name (blank = auto: 2022 for server / current year for win11).'
-        required: false
-        type: string
-        default: ''
-      s4_endpoint:
-        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret)'
-        required: false
-        type: string
-        default: ''
-
+on: workflow_dispatch
 permissions:
   contents: read
   actions: read   # download an artifact from another run
