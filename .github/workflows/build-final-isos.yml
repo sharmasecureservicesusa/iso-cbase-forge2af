@@ -15,25 +15,7 @@ name: Build final ISOs
 # Cleanup / NetFx3 / virtual editions), virtio slipstreaming and unattended
 # answer file as verify-autoboot.yml; they are just fanned out across editions.
 
-on:
-  workflow_dispatch:
-    inputs:
-      s4:
-        description: 'Publish each boot-validated ISO to MEGA S4 as a private object.'
-        required: false
-        type: boolean
-        default: true
-      s4_endpoint:
-        description: 'MEGA S4 endpoint (blank = use the S4_ENDPOINT secret).'
-        required: false
-        type: string
-        default: ''
-      targets:
-        description: 'Comma-separated edition slugs to build (blank = all three: serverstandardcore, serverstandard, enterprise).'
-        required: false
-        type: string
-        default: ''
-
+on: workflow_dispatch
 permissions:
   contents: read
 
